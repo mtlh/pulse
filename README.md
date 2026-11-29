@@ -161,7 +161,9 @@ are percentages (`10` or `"10%"`); CLS and counts are numbers.
   `"urls": []`; every config needs at least one page URL or API endpoint.
 - `api` entries are measured with Node's `fetch`, not Lighthouse. They support `method`,
   `headers`, `body`, `auth`, `runs`, `timeoutMs`, `expectStatus` and their own `budgets`.
-  `apiBudgets` supplies defaults that each endpoint deep-merges over.
+  `apiBudgets` supplies defaults that each endpoint deep-merges over. The response body is
+  streamed only to count its bytes: a body larger than 10 MiB fails that endpoint with a
+  clear error instead of buffering an unbounded response in the audit job.
 - `auth` is `{ "type": "bearer", "token": "..." }` or
   `{ "type": "basic", "username": "...", "password": "..." }`. Values support `${ENV_VAR}`
   expansion, so secrets stay in CI. Authentication is resolved at run time and is never

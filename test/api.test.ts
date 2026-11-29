@@ -1,7 +1,8 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { pickMedianApiSample, runApiAudit } from '../src/api.js';
+import { MAX_API_BODY_BYTES, pickMedianApiSample, runApiAudit } from '../src/api.js';
 import { compareApiResult, expectedStatus } from '../src/compare.js';
 import type { ApiMetrics, ApiResult, ResolvedApiTarget } from '../src/types.js';
 
@@ -90,6 +91,35 @@ async function startServer(): Promise<TestServer> {
     if (pathname === '/missing') {
       response.writeHead(404, { 'content-type': 'text/plain' });
       response.end('not found');
+      return;
+    }
+
+    if (pathname === '/large') {
+      // 11 MiB, one more than the client-side safety cap.
+      response.writeHead(200, { 'content-type': 'application/octet-stream' });
+      const chunk = Buffer.alloc(1024 * 1024, 0x61);
+      for (let index = 0; index < 11; index += 1) response.write(chunk);
+      response.end();
+      return;
+    }
+
+    if (pathname === '/at-cap') {
+      // Exactly the cap is allowed; only a larger body is rejected.
+      response.writeHead(200, { 'content-type': 'application/octet-stream' });
+      response.end(Buffer.alloc(MAX_API_BODY_BYTES, 0x62));
+      return;
+    }
+
+    if (pathname === '/gzip') {
+      const body = gzipSync(JSON.stringify({ ok: true, padding: 'x'.repeat(512) }));
+      response.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'gzip' });
+      response.end(body);
+      return;
+    }
+
+    if (pathname === '/empty') {
+      response.writeHead(204);
+      response.end();
       return;
     }
 
@@ -186,6 +216,28 @@ describe('runApiAudit', () => {
         {},
       ),
     ).rejects.toThrow(/DEFINITELY_NOT_SET_IN_THIS_TEST/);
+  });
+
+  it('rejects a response body above the safety cap instead of buffering it', async () => {
+    await expect(runApiAudit(target(`${site.url}/large`))).rejects.toThrow(/safety cap/);
+  }, 20_000);
+
+  it('accepts a body exactly at the cap', async () => {
+    const result = await runApiAudit(target(`${site.url}/at-cap`));
+    expect(result.metrics.bytes).toBe(MAX_API_BODY_BYTES);
+  }, 20_000);
+
+  it('counts the decoded size of a compressed body', async () => {
+    const result = await runApiAudit(target(`${site.url}/gzip`));
+    expect(result.metrics.bytes).toBeGreaterThan(512);
+  });
+
+  it('reports zero bytes for an empty body and a HEAD request', async () => {
+    const empty = await runApiAudit(target(`${site.url}/empty`));
+    expect(empty.metrics.bytes).toBe(0);
+
+    const head = await runApiAudit(target(`${site.url}/ok`, { method: 'HEAD' }));
+    expect(head.metrics.bytes).toBe(0);
   });
 });
 

@@ -4,6 +4,58 @@ import { errorMessage } from './util/errors.js';
 import { median } from './util/median.js';
 
 /**
+ * A timing check reads the body only to count it. Buffering an unbounded body
+ * would let a misconfigured or hostile endpoint exhaust the audit job's memory,
+ * so the stream is counted up to this ceiling and rejected beyond it.
+ */
+export const MAX_API_BODY_BYTES = 10 * 1024 * 1024;
+
+/** Raised when a response body exceeds the cap; retrying cannot help. */
+class BodyTooLargeError extends Error {
+  constructor() {
+    super(
+      `API response body exceeded the ${MAX_API_BODY_BYTES / (1024 * 1024)} MiB safety cap; ` +
+        'point the target at a smaller endpoint or budget the response size',
+    );
+    this.name = 'PulseApiBodyError';
+  }
+}
+
+/**
+ * Reads the body as a stream so a large response never has to be held in
+ * memory. The byte count is what `bytes` reports, so the metric is unchanged
+ * for any body under the cap.
+ */
+interface ByteReader {
+  read(): Promise<{ done: boolean; value?: Uint8Array }>;
+  cancel(): Promise<void>;
+  releaseLock(): void;
+}
+
+async function countBodyBytes(response: Response): Promise<number> {
+  if (!response.body) return 0;
+
+  // Node's fetch typings leave the reader generic as `any`; the stream always
+  // yields bytes, so give the loop a concrete type.
+  const reader = response.body.getReader() as unknown as ByteReader;
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value?.byteLength ?? 0;
+      if (total > MAX_API_BODY_BYTES) throw new BodyTooLargeError();
+    }
+  } finally {
+    // Stop the transfer and release the socket; cancel is a no-op when done.
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+
+  return total;
+}
+
+/**
  * A cancelled or timed-out request is an audit error, not a slow sample: there
  * is no trustworthy TTFB or byte count to record. Other runs are retried.
  */
@@ -25,14 +77,18 @@ async function measureOnce(
         signal: AbortSignal.timeout(target.timeoutMs),
       });
       const ttfb = performance.now() - started;
-      const bytes = (await response.arrayBuffer()).byteLength;
+      const bytes = await countBodyBytes(response);
       const duration = performance.now() - started;
 
       return { ttfb, duration, bytes, status: response.status };
     } catch (error) {
       lastError = error;
+      // Retrying a body that already broke the cap only transfers it again.
+      if (error instanceof BodyTooLargeError) break;
     }
   }
+
+  if (lastError instanceof BodyTooLargeError) throw lastError;
 
   throw new Error(
     `API request failed for ${target.method} ${target.url} on run ${runNumber} after ${
