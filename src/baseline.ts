@@ -1,9 +1,196 @@
-import type { ApiResult, AuditResult, BaselineFile, HttpMethod, Preset } from './types.js';
+import type {
+  A11yViolation,
+  ApiResult,
+  AuditMetrics,
+  AuditResult,
+  BaselineFile,
+  HttpMethod,
+  Preset,
+} from './types.js';
+import { IMPACT_ORDER, isA11yImpact } from './util/a11y.js';
 import { isEnoent } from './util/errors.js';
 import { readJsonFile, writeJsonFile } from './util/files.js';
 import { isRecord } from './util/guards.js';
+import { AUDIT_METRIC_KEYS } from './util/variance.js';
 
 export const BASELINE_VERSION = 3 as const;
+
+const HTTP_METHODS: readonly HttpMethod[] = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
+
+interface BaselineContext {
+  path: string;
+  key: string;
+}
+
+function invalid(context: BaselineContext, detail: string): never {
+  throw new Error(
+    `Invalid baseline at ${context.path} (entry "${context.key}"): ${detail}. ` +
+      'Delete the entry or re-run "pulse audit --update-baseline".',
+  );
+}
+
+function finiteNumber(value: unknown, context: BaselineContext, field: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return invalid(context, `${field} must be a finite number`);
+  }
+  if (value < 0) return invalid(context, `${field} must not be negative`);
+  return value;
+}
+
+function requiredText(value: unknown, context: BaselineContext, field: string): string {
+  if (typeof value !== 'string') return invalid(context, `${field} must be a string`);
+  return value;
+}
+
+/**
+ * Baseline files are user-editable JSON, and a pull request can change one.
+ * A string or null where a metric belongs used to reach the comparison code
+ * unchanged: it crashed the audit at best, or silently disabled that budget at
+ * worst. Only recognised, finite, non-negative values are kept, so malformed
+ * data fails loudly instead of changing what the gate enforces.
+ */
+function assertMetrics(value: unknown, context: BaselineContext): void {
+  if (value === undefined) return;
+  if (!isRecord(value)) return invalid(context, 'metrics must be an object');
+
+  // Unknown keys are ignored rather than rejected so a newer baseline stays
+  // readable by an older Pulse; only the metrics Pulse gates on are read.
+  for (const name of AUDIT_METRIC_KEYS) {
+    const raw = value[name];
+    if (raw !== undefined) finiteNumber(raw, context, `metrics.${name}`);
+  }
+}
+
+function assertNode(value: unknown, context: BaselineContext, field: string): void {
+  if (!isRecord(value)) return invalid(context, `${field} must be an object`);
+
+  requiredText(value.selector, context, `${field}.selector`);
+  if (value.snippet !== undefined) requiredText(value.snippet, context, `${field}.snippet`);
+  if (value.failureSummary !== undefined) {
+    requiredText(value.failureSummary, context, `${field}.failureSummary`);
+  }
+  if (value.impact !== undefined && !isA11yImpact(value.impact)) {
+    invalid(context, `${field}.impact must be one of ${IMPACT_ORDER.join(', ')}`);
+  }
+}
+
+/**
+ * Validates violations in place. The parsers only read `id`, `selector` and
+ * `failureSummary`, but a missing array or a string selector used to crash
+ * `indexKnownViolations` while reading a repository-controlled file.
+ */
+function normalizeViolations(value: unknown, context: BaselineContext): A11yViolation[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) return invalid(context, 'violations must be an array');
+
+  value.forEach((rawViolation, violationIndex) => {
+    const field = `violations[${violationIndex}]`;
+    if (!isRecord(rawViolation)) return invalid(context, `${field} must be an object`);
+
+    requiredText(rawViolation.id, context, `${field}.id`);
+    if (rawViolation.title === undefined) rawViolation.title = rawViolation.id;
+    else requiredText(rawViolation.title, context, `${field}.title`);
+
+    if (rawViolation.impact === undefined) rawViolation.impact = 'serious';
+    else if (!isA11yImpact(rawViolation.impact)) {
+      return invalid(context, `${field}.impact must be one of ${IMPACT_ORDER.join(', ')}`);
+    }
+
+    if (rawViolation.nodes === undefined) {
+      rawViolation.nodes = [];
+      return;
+    }
+    if (!Array.isArray(rawViolation.nodes)) {
+      return invalid(context, `${field}.nodes must be an array`);
+    }
+    rawViolation.nodes.forEach((node: unknown, nodeIndex: number) => {
+      assertNode(node, context, `${field}.nodes[${nodeIndex}]`);
+    });
+  });
+
+  const violations: unknown[] = value;
+  return violations as A11yViolation[];
+}
+
+function normalizeAuditResult(
+  value: unknown,
+  context: BaselineContext,
+  /** v1 files predate `runs`; a missing value is kept as 0 so the entry is ignored, not rejected. */
+  legacy = false,
+): AuditResult {
+  if (!isRecord(value)) return invalid(context, 'entry must be an object');
+
+  const preset = value.preset;
+  if (preset !== 'mobile' && preset !== 'desktop') {
+    return invalid(context, 'preset must be "mobile" or "desktop"');
+  }
+
+  const runs = value.runs === undefined && legacy ? 0 : finiteNumber(value.runs, context, 'runs');
+  if (!Number.isInteger(runs) || runs < 0 || (runs === 0 && !legacy)) {
+    return invalid(context, 'runs must be a positive integer');
+  }
+
+  requiredText(value.url, context, 'url');
+  if (value.capturedAt !== undefined) requiredText(value.capturedAt, context, 'capturedAt');
+  if (value.lighthouseVersion !== undefined) {
+    requiredText(value.lighthouseVersion, context, 'lighthouseVersion');
+  }
+  if (value.chromeVersion !== undefined) requiredText(value.chromeVersion, context, 'chromeVersion');
+  assertMetrics(value.metrics, context);
+
+  // Keep every other field (samples, request detail, ...) so updating one URL
+  // does not strip the detail stored for the others.
+  const result = value as unknown as AuditResult;
+  if (value.metrics === undefined) result.metrics = {} as AuditMetrics;
+  if (value.capturedAt === undefined) result.capturedAt = '';
+  result.runs = runs;
+  result.violations = normalizeViolations(value.violations, context);
+  if (value.heaviest === undefined) result.heaviest = [];
+  else if (!Array.isArray(value.heaviest)) return invalid(context, 'heaviest must be an array');
+
+  return result;
+}
+
+function normalizeApiResult(value: unknown, context: BaselineContext): ApiResult {
+  if (!isRecord(value)) return invalid(context, 'API entry must be an object');
+
+  const method = value.method;
+  if (typeof method !== 'string' || !HTTP_METHODS.includes(method as HttpMethod)) {
+    return invalid(context, `method must be one of ${HTTP_METHODS.join(', ')}`);
+  }
+
+  const runs = finiteNumber(value.runs, context, 'runs');
+  if (!Number.isInteger(runs) || runs < 1) return invalid(context, 'runs must be a positive integer');
+
+  if (!isRecord(value.metrics)) return invalid(context, 'metrics must be an object');
+  finiteNumber(value.metrics.ttfb, context, 'metrics.ttfb');
+  finiteNumber(value.metrics.duration, context, 'metrics.duration');
+  finiteNumber(value.metrics.bytes, context, 'metrics.bytes');
+  finiteNumber(value.metrics.status, context, 'metrics.status');
+
+  requiredText(value.url, context, 'url');
+  if (value.capturedAt !== undefined) requiredText(value.capturedAt, context, 'capturedAt');
+
+  const result = value as unknown as ApiResult;
+  if (value.capturedAt === undefined) result.capturedAt = '';
+  return result;
+}
+
+function normalizeResults(results: Record<string, unknown>, path: string): Record<string, AuditResult> {
+  const normalized: Record<string, AuditResult> = {};
+  for (const [key, value] of Object.entries(results)) {
+    normalized[key] = normalizeAuditResult(value, { path, key });
+  }
+  return normalized;
+}
+
+function normalizeApiResults(results: Record<string, unknown>, path: string): Record<string, ApiResult> {
+  const normalized: Record<string, ApiResult> = {};
+  for (const [key, value] of Object.entries(results)) {
+    normalized[key] = normalizeApiResult(value, { path, key });
+  }
+  return normalized;
+}
 
 export function baselinePath(outDir: string): string {
   return `${outDir}/baseline.json`;
@@ -17,7 +204,7 @@ export function apiBaselineKey(method: HttpMethod, url: string): string {
   return `api::${method}::${url}`;
 }
 
-function migrateV1(results: Record<string, unknown>): BaselineFile {
+function migrateV1(results: Record<string, unknown>, path: string): BaselineFile {
   const migrated: Record<string, AuditResult> = {};
 
   for (const [key, value] of Object.entries(results)) {
@@ -25,15 +212,22 @@ function migrateV1(results: Record<string, unknown>): BaselineFile {
       throw new Error(`Unsupported baseline result for ${key}`);
     }
 
-    const result = value as unknown as AuditResult;
-    const preset: Preset = result.preset === 'desktop' ? 'desktop' : 'mobile';
-    const url = typeof result.url === 'string' ? result.url : key;
-    migrated[baselineKey(preset, url)] = result;
+    // v1 allowed a missing preset or url; the old migration defaulted those,
+    // so the fallbacks are kept and the entry is read with v1 leniency.
+    const preset: Preset = value.preset === 'desktop' ? 'desktop' : 'mobile';
+    const url = typeof value.url === 'string' ? value.url : key;
+    const entry = normalizeAuditResult({ ...value, preset, url }, { path, key }, true);
+    migrated[baselineKey(preset, url)] = entry;
   }
 
   return { version: BASELINE_VERSION, results: migrated, apiResults: {} };
 }
 
+/**
+ * Reads and validates a baseline. Entries are repository data that a pull
+ * request can change, so every value that feeds a comparison is checked: a
+ * malformed metric is an error, not a silently disabled budget.
+ */
 export async function readBaseline(path: string): Promise<BaselineFile> {
   try {
     const parsed: unknown = await readJsonFile(path);
@@ -41,21 +235,20 @@ export async function readBaseline(path: string): Promise<BaselineFile> {
       throw new Error(`Unsupported baseline format in ${path}`);
     }
 
-    if (parsed.version === 1) return migrateV1(parsed.results);
+    if (parsed.version === 1) return migrateV1(parsed.results, path);
     if (parsed.version === 2) {
       // v2 had no API results; keep its page entries and start the API side empty.
       return {
         version: BASELINE_VERSION,
-        results: parsed.results as Record<string, AuditResult>,
+        results: normalizeResults(parsed.results, path),
         apiResults: {},
       };
     }
     if (parsed.version === 3) {
-      const apiResults = isRecord(parsed.apiResults) ? (parsed.apiResults as Record<string, ApiResult>) : {};
       return {
         version: BASELINE_VERSION,
-        results: parsed.results as Record<string, AuditResult>,
-        apiResults,
+        results: normalizeResults(parsed.results, path),
+        apiResults: isRecord(parsed.apiResults) ? normalizeApiResults(parsed.apiResults, path) : {},
       };
     }
 

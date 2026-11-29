@@ -207,3 +207,117 @@ describe('baseline', () => {
     expect(comparableApiBaseline(baseline, apiResult({ method: 'GET', runs: 3 }))).toBe(baseline);
   });
 });
+
+describe('baseline validation', () => {
+  const key = baselineKey('mobile', 'https://example.com/');
+
+  function file(entry: unknown, extra: Record<string, unknown> = {}): unknown {
+    return { version: 3, results: { [key]: entry }, ...extra };
+  }
+
+  it('rejects a metric that is not a finite number', async () => {
+    const entry = { ...result(), metrics: { ...metrics(), lcp: '1500' } };
+
+    await withTempFile('baseline.json', file(entry), async (path) => {
+      await expect(readBaseline(path)).rejects.toThrow(/metrics\.lcp must be a finite number/);
+    });
+  });
+
+  it('rejects a negative metric', async () => {
+    const entry = { ...result(), metrics: { ...metrics(), lcp: -1 } };
+
+    await withTempFile('baseline.json', file(entry), async (path) => {
+      await expect(readBaseline(path)).rejects.toThrow(/metrics\.lcp must not be negative/);
+    });
+  });
+
+  it('rejects violations that are not an array', async () => {
+    const entry = { ...result(), violations: null };
+
+    await withTempFile('baseline.json', file(entry), async (path) => {
+      await expect(readBaseline(path)).rejects.toThrow(/violations must be an array/);
+    });
+  });
+
+  it('rejects a violation node with a non-string selector', async () => {
+    const entry = {
+      ...result(),
+      violations: [{ id: 'image-alt', title: 'Image alt', impact: 'serious', nodes: [{ selector: 42 }] }],
+    };
+
+    await withTempFile('baseline.json', file(entry), async (path) => {
+      await expect(readBaseline(path)).rejects.toThrow(
+        /violations\[0\]\.nodes\[0\]\.selector must be a string/,
+      );
+    });
+  });
+
+  it('rejects an API metric that is not a number', async () => {
+    const entry = { ...apiResult(), metrics: { ...apiResult().metrics, status: '200' } };
+
+    await withTempFile(
+      'baseline.json',
+      { version: 3, results: {}, apiResults: { [apiBaselineKey('GET', entry.url)]: entry } },
+      async (path) => {
+        await expect(readBaseline(path)).rejects.toThrow(/metrics\.status must be a finite number/);
+      },
+    );
+  });
+
+  it('normalises missing legacy collections instead of trusting them', async () => {
+    const legacy: Record<string, unknown> = { ...result() };
+    delete legacy.violations;
+    delete legacy.heaviest;
+
+    await withTempFile('baseline.json', file(legacy), async (path) => {
+      const read = await readBaseline(path);
+      expect(read.results[key].violations).toEqual([]);
+      expect(read.results[key].heaviest).toEqual([]);
+    });
+  });
+
+  it('tolerates metric keys this version does not know', async () => {
+    const entry = { ...result(), metrics: { ...metrics(), futureMetric: 12 } };
+
+    await withTempFile('baseline.json', file(entry), async (path) => {
+      const read = await readBaseline(path);
+      expect(read.results[key].metrics.lcp).toBe(1600);
+    });
+  });
+
+  it('rejects a lighthouseVersion that is not a string', async () => {
+    const entry = { ...result(), lighthouseVersion: 42 };
+
+    await withTempFile('baseline.json', file(entry), async (path) => {
+      await expect(readBaseline(path)).rejects.toThrow(/lighthouseVersion must be a string/);
+    });
+  });
+
+  it('rejects heaviest when it is not an array', async () => {
+    const entry = { ...result(), heaviest: 'nope' };
+
+    await withTempFile('baseline.json', file(entry), async (path) => {
+      await expect(readBaseline(path)).rejects.toThrow(/heaviest must be an array/);
+    });
+  });
+
+  it('keeps the v1 url and runs fallbacks for entries that predate them', async () => {
+    const legacy = { preset: 'mobile', metrics: { lcp: 1500 } };
+    const legacyKey = baselineKey('mobile', 'https://example.com/legacy');
+
+    await withTempFile(
+      'baseline.json',
+      { version: 1, results: { 'https://example.com/legacy': legacy } },
+      async (path) => {
+        const read = await readBaseline(path);
+        const entry = read.results[legacyKey];
+
+        expect(entry.url).toBe('https://example.com/legacy');
+        expect(entry.runs).toBe(0);
+        // A missing run count is never comparable, so the entry is ignored
+        // rather than treated as a match for a 3-run audit.
+        expect(comparableBaseline(entry, result({ runs: 3 }))).toBeNull();
+      },
+    );
+  });
+});
