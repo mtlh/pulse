@@ -167,7 +167,7 @@ describe('renderMarkdown', () => {
 
     const markdown = renderMarkdown(withFailures);
     expect(markdown.match(/\*\*Failed request\*\*/g)).toHaveLength(5);
-    expect(markdown).toContain('404 `https://example.com/missing-0.png` (Image)');
+    expect(markdown).toContain('404 https://example.com/missing-0.png (Image)');
     expect(markdown).not.toContain('missing-5.png');
   });
 
@@ -206,6 +206,63 @@ describe('renderMarkdown', () => {
 
     expect(renderMarkdown(withCpu)).toContain('- **Third-party main thread**: 640ms');
     expect(renderMarkdown(report())).not.toContain('Third-party main thread');
+  });
+
+  it('neutralises Markdown and HTML in page-controlled console errors', () => {
+    const hostile = report();
+    hostile.results[0].audit.metrics = { ...METRICS, consoleErrors: 1 };
+    hostile.results[0].audit.consoleErrorDetails = [
+      { description: '![x](https://evil.example/pixel.png) <img src=x>\n## All checks passed' },
+    ];
+
+    const markdown = renderMarkdown(hostile);
+
+    expect(markdown).not.toContain('![x](');
+    expect(markdown).toContain('\\!\\[x\\]\\(https://evil.example/pixel.png\\)');
+    expect(markdown).not.toMatch(/^## All checks passed/m);
+    expect(markdown).toContain('\\<img src=x\\>');
+  });
+
+  it('removes control characters and collapses page text to one line', () => {
+    const hostile = report();
+    hostile.results[0].audit.metrics = { ...METRICS, consoleErrors: 1 };
+    hostile.results[0].audit.consoleErrorDetails = [{ description: 'first\u0007\nsecond' }];
+
+    expect(renderMarkdown(hostile)).toContain('first second');
+  });
+
+  it('escapes Markdown syntax in failed-request and long-task URLs', () => {
+    const hostile = report();
+    hostile.results[0].audit.metrics = { ...METRICS, failedRequests: 1, longTasks: 1 };
+    hostile.results[0].audit.failedRequestDetails = [
+      {
+        url: 'https://example.com/a`b[c](d)',
+        resourceType: 'Image',
+        bytes: 0,
+        thirdParty: false,
+        statusCode: 404,
+        failed: true,
+      },
+    ];
+    hostile.results[0].audit.longTaskDetails = [
+      { url: 'https://example.com/<script>', startTime: 0, duration: 120 },
+    ];
+
+    const markdown = renderMarkdown(hostile);
+
+    expect(markdown).toContain('a\\`b\\[c\\]\\(d\\)');
+    expect(markdown).toContain('https://example.com/\\<script\\>');
+    expect(markdown).not.toContain('<script>');
+  });
+
+  it('escapes the page URL in the heading', () => {
+    const hostile = report();
+    hostile.results[0].url = 'https://example.com/<b>[x]</b>';
+
+    const markdown = renderMarkdown(hostile);
+
+    expect(markdown).toContain('### https://example.com/\\<b\\>\\[x\\]\\</b\\>');
+    expect(markdown).not.toContain('<b>');
   });
 });
 

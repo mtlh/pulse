@@ -2,6 +2,7 @@ import { checkNotes, checkViews } from '../checks.js';
 import { formatValue } from '../format.js';
 import type { Check, PulseReport, ReportEntry, RequestSummary } from '../types.js';
 import { readTextIfPresent, writeTextFile } from '../util/files.js';
+import { markdownText } from '../util/text.js';
 import { apiSpreadParts, spreadParts } from './spread.js';
 
 const SUMMARY_START = '<!-- pulse:start -->';
@@ -16,7 +17,9 @@ function spreadLine(parts: string[]): string | undefined {
 function failedRequestBullet(request: RequestSummary): string {
   const status =
     request.statusCode !== undefined && request.statusCode >= 400 ? String(request.statusCode) : 'aborted';
-  return `- **Failed request**: ${status} \`${request.url}\` (${request.resourceType})`;
+  return `- **Failed request**: ${status} ${markdownText(request.url)} (${markdownText(
+    request.resourceType,
+  )})`;
 }
 
 /**
@@ -29,7 +32,7 @@ function consoleErrorLine(entry: ReportEntry): string | undefined {
 
   const shown = (entry.audit.consoleErrorDetails ?? [])
     .slice(0, MAX_SUMMARY_CONSOLE_ERRORS)
-    .map((error) => error.description);
+    .map((error) => markdownText(error.description, 160));
   const remaining = count - shown.length;
   const suffix = remaining > 0 ? ` (+${remaining} more)` : '';
   return `- **Console errors** (${count})${shown.length > 0 ? `: ${shown.join('; ')}${suffix}` : ''}`;
@@ -59,12 +62,12 @@ export function renderMarkdown(report: PulseReport): string {
   ];
 
   for (const entry of report.results) {
-    lines.push(`### ${entry.url}`, '');
+    lines.push(`### ${markdownText(entry.url)}`, '');
     if (entry.method === 'fast') {
       lines.push(
-        `> ⚠️ **Fast pre-check.** Enforced: ${
-          entry.enforcedBudgets?.join(', ') ?? 'no budgets'
-        }. Performance timings were not measured; performance budgets are not fully enforced.`,
+        `> ⚠️ **Fast pre-check.** Enforced: ${markdownText(
+          entry.enforcedBudgets?.join(', ') ?? 'no budgets',
+        )}. Performance timings were not measured; performance budgets are not fully enforced.`,
         '',
       );
     }
@@ -91,7 +94,7 @@ export function renderMarkdown(report: PulseReport): string {
         '',
         `- **Ignored a11y**: ${entry.ignoredViolations ?? 0} node${
           entry.ignoredViolations === 1 ? '' : 's'
-        } via \`${entry.ignoredRules.join('`, `')}\``,
+        } via ${entry.ignoredRules.map((rule) => markdownText(rule, 60)).join(', ')}`,
       );
     }
 
@@ -99,7 +102,9 @@ export function renderMarkdown(report: PulseReport): string {
     if (longTasks > 0) {
       const longest = entry.audit.longTaskDetails?.[0];
       const detail = longest
-        ? ` · longest ${formatValue(longest.duration, 'ms')}${longest.url ? ` (${longest.url})` : ''}`
+        ? ` · longest ${formatValue(longest.duration, 'ms')}${
+            longest.url ? ` (${markdownText(longest.url)})` : ''
+          }`
         : '';
       lines.push('', `- **Long tasks**: ${longTasks} ≥ 50ms${detail}`);
     }
@@ -111,7 +116,7 @@ export function renderMarkdown(report: PulseReport): string {
   if (apiResults.length > 0) {
     lines.push('## API timings', '');
     for (const entry of apiResults) {
-      lines.push(`### ${entry.method} ${entry.url}`, '');
+      lines.push(`### ${entry.method} ${markdownText(entry.url)}`, '');
       lines.push(
         `**Response**: ${entry.result.metrics.status} · ${formatValue(
           entry.result.metrics.bytes,

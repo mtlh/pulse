@@ -343,7 +343,10 @@ pulse doctor                Check Node, Chrome, config, baseline, report dir and
 `--json` keeps stdout machine-readable: the report is the only thing printed there, while
 progress, paths and warnings go to stderr. `--quiet` suppresses the table, paths and warnings
 but keeps errors and a failure line; JSON output still prints. The `--fast` warning is always
-printed, even with `--quiet` or `--json`, because it changes what the gate enforces.
+printed, even with `--quiet` or `--json`, because it changes what the gate enforces. The
+Markdown summary escapes page-controlled text (page and request URLs, console messages,
+long-task attribution), so an audited page cannot inject links, images, headings or fake
+status lines into `$GITHUB_STEP_SUMMARY`.
 
 `--fast` is deliberately excluded from the CI examples: it is a local pre-check, not a
 replacement for the full Lighthouse gate.
