@@ -458,6 +458,13 @@ multi-URL concurrency and the `--fast` escalation path. `npm run battle-test` wr
 result. Benchmark the local fixture with `npx tsx scripts/bench.mjs --fixture 4` or point it at
 a URL/config with `--url` / `--config`.
 
+## Security
+
+Pulse executes the pages it audits, so treat the audited URL and a pull request's config and
+baseline as untrusted. [SECURITY.md](SECURITY.md) explains how to report a vulnerability, and
+[docs/security.md](docs/security.md) records the threat model, the November 2026 review and the
+residual risks. `pulse doctor` reports whether Chrome's renderer sandbox is active.
+
 ## Architecture
 
 The metric list, budget schema, labels, formatting and fast-path classification all derive
