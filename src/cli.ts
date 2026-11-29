@@ -9,6 +9,7 @@ import type { ApiResult, AuditResult, Preset, PulseConfig, WarmupMode } from './
 import { DEFAULT_TIMEOUT_MS } from './util/defaults.js';
 import { errorMessage } from './util/errors.js';
 import { eventLoopDrains, flushStream } from './util/exit.js';
+import { formatGithubOutputs } from './util/github.js';
 import { padRight } from './util/text.js';
 import { VERSION } from './version.js';
 
@@ -590,14 +591,13 @@ program
           const hasFailure = report.failed > 0 || errors.length > 0;
           await appendFile(
             outputPath,
-            [
-              `report-path=${htmlPath}`,
-              `failed=${hasFailure}`,
-              `failed-count=${report.failed}`,
-              `warned-count=${report.warned}`,
-              `audit-errors=${errors.length}`,
-              '',
-            ].join('\n'),
+            formatGithubOutputs([
+              { name: 'report-path', value: htmlPath },
+              { name: 'failed', value: String(hasFailure) },
+              { name: 'failed-count', value: String(report.failed) },
+              { name: 'warned-count', value: String(report.warned) },
+              { name: 'audit-errors', value: String(errors.length) },
+            ]),
             'utf8',
           );
         }

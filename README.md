@@ -400,7 +400,9 @@ Pulse is a CLI, so it works in any runner that has Node and Chrome:
 
 `--github-output` appends `report-path`, `failed`, `failed-count`, `warned-count` and
 `audit-errors` to `$GITHUB_OUTPUT`, so later steps can upload the HTML report or branch on the
-result. `failed` is true when any check failed or any URL could not be audited.
+result. `failed` is true when any check failed or any URL could not be audited. A value that
+contains a newline (a report path comes from the config, which a pull request can edit) is
+written with GitHub's delimiter syntax, so it cannot forge or replace another output.
 
 On the default branch, add `--update-baseline` and keep `.pulse/baseline.json` between runs
 (the CLI writes it; upload it as an artifact or cache it however your CI prefers). Pull-request
