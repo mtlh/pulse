@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { findChromeBinary, isWsl, type ChromeLookupOptions } from '../src/chrome.js';
+import {
+  chromeLaunchFlags,
+  chromeSandbox,
+  findChromeBinary,
+  isWsl,
+  type ChromeLookupOptions,
+  type ChromeSandboxOptions,
+} from '../src/chrome.js';
 
 function options(overrides: Partial<ChromeLookupOptions> = {}): ChromeLookupOptions {
   return {
@@ -10,6 +17,10 @@ function options(overrides: Partial<ChromeLookupOptions> = {}): ChromeLookupOpti
     installations: () => [],
     ...overrides,
   };
+}
+
+function sandboxOptions(overrides: Partial<ChromeSandboxOptions> = {}): ChromeSandboxOptions {
+  return { ...options(), uid: 1000, ...overrides };
 }
 
 describe('isWsl', () => {
@@ -104,5 +115,62 @@ describe('findChromeBinary', () => {
 
     expect(found.path).toBe('/mnt/c/Program Files/Google/Chrome/Application/chrome.exe');
     expect(found.warning).toContain('Windows chrome.exe');
+  });
+});
+
+describe('chromeSandbox', () => {
+  it('keeps the sandbox on for an ordinary desktop process', () => {
+    const sandbox = chromeSandbox(sandboxOptions({ platform: 'linux', uid: 1000 }));
+
+    expect(sandbox).toMatchObject({ noSandbox: false, reason: 'sandboxed' });
+  });
+
+  it('keeps the sandbox on Windows', () => {
+    const sandbox = chromeSandbox(sandboxOptions({ platform: 'win32' }));
+
+    expect(sandbox.noSandbox).toBe(false);
+  });
+
+  it('disables the sandbox for root, where Chrome refuses to start', () => {
+    const sandbox = chromeSandbox(sandboxOptions({ platform: 'linux', uid: 0 }));
+
+    expect(sandbox).toMatchObject({ noSandbox: true, reason: 'root' });
+  });
+
+  it('disables the sandbox inside a container', () => {
+    const sandbox = chromeSandbox(
+      sandboxOptions({
+        platform: 'linux',
+        uid: 1000,
+        fileExists: (path) => path === '/.dockerenv',
+      }),
+    );
+
+    expect(sandbox).toMatchObject({ noSandbox: true, reason: 'container' });
+  });
+
+  it('disables the sandbox under WSL', () => {
+    const sandbox = chromeSandbox(
+      sandboxOptions({
+        platform: 'linux',
+        uid: 1000,
+        readText: () => 'Linux version 5.15.90.1-microsoft-standard-WSL2',
+      }),
+    );
+
+    expect(sandbox).toMatchObject({ noSandbox: true, reason: 'wsl' });
+  });
+
+  it('honours the explicit opt-in on every platform', () => {
+    const sandbox = chromeSandbox(
+      sandboxOptions({ platform: 'win32', env: { PULSE_CHROME_NO_SANDBOX: '1' } }),
+    );
+
+    expect(sandbox).toMatchObject({ noSandbox: true, reason: 'opt-in' });
+  });
+
+  it('only adds --no-sandbox when the sandbox is disabled', () => {
+    expect(chromeLaunchFlags({ noSandbox: false })).not.toContain('--no-sandbox');
+    expect(chromeLaunchFlags({ noSandbox: true })).toContain('--no-sandbox');
   });
 });

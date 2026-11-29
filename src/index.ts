@@ -60,8 +60,14 @@ export type {
 export { checkNotes, checkView, checkViews, countChecks, findCheck } from './checks.js';
 export type { CheckCounts, CheckNote, CheckView } from './checks.js';
 export { expandEnv, resolveAuthHeaders, resolveRequestHeaders } from './auth.js';
-export { findChromeBinary, isWsl, linuxChromeCandidates } from './chrome.js';
-export type { ChromeLookup, ChromeLookupOptions } from './chrome.js';
+export {
+  findChromeBinary,
+  chromeLaunchFlags,
+  chromeSandbox,
+  isWsl,
+  linuxChromeCandidates,
+} from './chrome.js';
+export type { ChromeLookup, ChromeLookupOptions, ChromeSandbox, ChromeSandboxOptions } from './chrome.js';
 export { extractResult, worstImpact, isA11yImpact } from './extract.js';
 export {
   compareApiResult,

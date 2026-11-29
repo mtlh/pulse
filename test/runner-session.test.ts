@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import { auditTargets, createAuditSession, type AuditTargetSpec } from '../src/runner.js';
+import type { ChromeSandbox } from '../src/chrome.js';
+import {
+  auditTargets,
+  createAuditSession,
+  launchChromeWithFallback,
+  type AuditTargetSpec,
+  type ChromeInstance,
+} from '../src/runner.js';
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -131,5 +138,67 @@ describe('audit session', () => {
 
     expect(launchChrome).toHaveBeenCalledTimes(1);
     expect(kill).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('chrome sandbox fallback', () => {
+  const sandboxed: ChromeSandbox = {
+    noSandbox: false,
+    reason: 'sandboxed',
+    detail: 'Chrome renderer sandbox enabled',
+  };
+  const disabled: ChromeSandbox = {
+    noSandbox: true,
+    reason: 'root',
+    detail: 'running as root',
+  };
+
+  type Launch = (options: { chromePath: string; chromeFlags: string[] }) => Promise<ChromeInstance>;
+
+  it('retries without --no-sandbox when Chrome reports a sandbox failure', async () => {
+    const warn = vi.spyOn(process, 'emitWarning').mockImplementation(() => undefined);
+    const launch = vi.fn<Launch>();
+    launch.mockRejectedValueOnce(new Error('Failed to launch chrome! No usable sandbox!'));
+    launch.mockResolvedValueOnce({ port: 9222, kill: async () => {} });
+
+    try {
+      const chrome = await launchChromeWithFallback('chrome', launch, sandboxed);
+
+      expect(chrome.port).toBe(9222);
+      expect(launch).toHaveBeenCalledTimes(2);
+      expect(launch.mock.calls[0]?.[0].chromeFlags).not.toContain('--no-sandbox');
+      expect(launch.mock.calls[1]?.[0].chromeFlags).toContain('--no-sandbox');
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('retrying with --no-sandbox'), {
+        code: 'PULSE_NO_SANDBOX',
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('does not retry an unrelated launch error', async () => {
+    const launch = vi.fn<Launch>();
+    launch.mockRejectedValue(new Error('ENOENT chrome not found'));
+
+    await expect(launchChromeWithFallback('chrome', launch, sandboxed)).rejects.toThrow(/ENOENT/);
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(launch.mock.calls[0]?.[0].chromeFlags).not.toContain('--no-sandbox');
+  });
+
+  it('does not retry when the environment already disables the sandbox', async () => {
+    const warn = vi.spyOn(process, 'emitWarning').mockImplementation(() => undefined);
+    const launch = vi.fn<Launch>();
+    launch.mockRejectedValue(new Error('No usable sandbox'));
+
+    try {
+      await expect(launchChromeWithFallback('chrome', launch, disabled)).rejects.toThrow(/No usable sandbox/);
+      expect(launch).toHaveBeenCalledTimes(1);
+      expect(launch.mock.calls[0]?.[0].chromeFlags).toContain('--no-sandbox');
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('without its renderer sandbox'), {
+        code: 'PULSE_NO_SANDBOX',
+      });
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

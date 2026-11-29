@@ -1,7 +1,7 @@
 import { mkdir } from 'node:fs/promises';
 import { resolveRequestHeaders } from './auth.js';
 import { apiBaselineKey, baselineKey, baselinePath, lighthouseMajor, readBaseline } from './baseline.js';
-import { findChromeBinary } from './chrome.js';
+import { findChromeBinary, chromeSandbox } from './chrome.js';
 import { expectedStatus } from './compare.js';
 import { loadConfig, resolveApiTargets, resolveTargets, targetUrl } from './config.js';
 import { LIGHTHOUSE_VERSION } from './lighthouse-version.js';
@@ -55,6 +55,22 @@ function checkChrome(): { ok: boolean; detail: string; warning?: boolean } {
     detail: found.warning ? `${found.detail} — ${found.warning}` : found.detail,
     warning: Boolean(found.warning),
   };
+}
+
+/**
+ * The audit browser loads untrusted pages, so whether its renderer sandbox is
+ * available is a security property of the environment, not a cosmetic detail.
+ */
+function checkSandbox(): DoctorCheck {
+  const sandbox = chromeSandbox();
+  if (sandbox.noSandbox) {
+    return {
+      name: 'chrome sandbox',
+      status: 'warn',
+      detail: `disabled (${sandbox.detail}); the audited page is not isolated from this machine`,
+    };
+  }
+  return { name: 'chrome sandbox', status: 'pass', detail: sandbox.detail };
 }
 
 /** HEAD first because it is cheap; some servers reject it, so fall back to GET. */
@@ -217,6 +233,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResu
     status: !chrome.ok ? 'fail' : chrome.warning ? 'warn' : 'pass',
     detail: chrome.detail,
   });
+  checks.push(checkSandbox());
 
   let config: PulseConfig | undefined;
   try {

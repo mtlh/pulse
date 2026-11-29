@@ -65,6 +65,12 @@ describe('doctor', () => {
     expect(chrome).toBeDefined();
     expect(['pass', 'warn', 'fail']).toContain(chrome?.status);
 
+    // Whether the sandbox is available depends on the machine; it is reported
+    // as a warning, never a failure.
+    const sandbox = result.checks.find((check) => check.name === 'chrome sandbox');
+    expect(sandbox).toBeDefined();
+    expect(['pass', 'warn']).toContain(sandbox?.status);
+
     // No baseline is a warning, not a failure.
     const baseline = result.checks.find((check) => check.name === 'baseline');
     expect(baseline?.status).toBe('warn');

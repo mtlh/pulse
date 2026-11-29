@@ -81,8 +81,10 @@ pulse doctor
 ```
 
 `pulse doctor` reports when it detects WSL, whether the Chrome binary is a Linux build, and
-where it was found. Pulse already launches Chrome with `--no-sandbox` and
-`--disable-dev-shm-usage`, which are the two flags WSL and containers normally need.
+where it was found. Pulse keeps Chrome's renderer sandbox enabled by default and adds
+`--no-sandbox` only where Chrome cannot start it (WSL, containers and root); `pulse doctor`
+shows which mode is active, and `PULSE_CHROME_NO_SANDBOX=1` opts in anywhere else.
+`--disable-dev-shm-usage` is always passed.
 
 ## Config
 

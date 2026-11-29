@@ -575,7 +575,9 @@ from 'chrome-launcher'`.
 - `src/chrome.ts` detects WSL, checks `CHROME_PATH`, `chrome-launcher` installs, and
   Linux/snap/Flatpak fallbacks (`/usr/bin/google-chrome`, `/snap/bin/chromium`, etc.).
 - `pulse doctor` reports the detected binary and warns when `CHROME_PATH` points at `.exe`.
-- Chrome is launched with `--no-sandbox` and `--disable-dev-shm-usage`, which WSL needs.
+- Chrome keeps its renderer sandbox unless the environment cannot start one: WSL, a
+  container, or uid 0. `PULSE_CHROME_NO_SANDBOX=1` opts out explicitly, and
+  `pulse doctor` reports the active mode.
 
 ### Report
 
