@@ -1,6 +1,27 @@
 import type { AuthConfig } from './types.js';
 
 const ENV_PATTERN = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
+const DEFAULT_PREFIX = 'PULSE_';
+const ALLOW_VARIABLE = 'PULSE_ENV_ALLOW';
+
+/**
+ * A committed config can name any environment variable, and Pulse would send
+ * the value to a URL that config also chooses. In CI that is a way to read
+ * unrelated secrets (a registry token, a cloud key) without touching a
+ * workflow. Expansion is therefore limited to names that clearly belong to
+ * Pulse; anything else has to be opted in through PULSE_ENV_ALLOW, which is
+ * set by the workflow rather than by the repository being audited.
+ */
+function isExpandable(name: string, env: NodeJS.ProcessEnv): boolean {
+  if (name.startsWith(DEFAULT_PREFIX)) return true;
+
+  const allowed = (env[ALLOW_VARIABLE] ?? '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+
+  return allowed.includes(name);
+}
 
 /**
  * Expands `${VAR}` placeholders from the environment. Expansion happens at run
@@ -8,6 +29,13 @@ const ENV_PATTERN = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
  */
 export function expandEnv(value: string, env: NodeJS.ProcessEnv = process.env): string {
   return value.replace(ENV_PATTERN, (_match, name: string) => {
+    if (!isExpandable(name, env)) {
+      throw new Error(
+        `Environment variable ${name} is not available to Pulse. ` +
+          `Only ${DEFAULT_PREFIX}* variables are expanded; add ${name} to ${ALLOW_VARIABLE} to opt in.`,
+      );
+    }
+
     const resolved = env[name];
     if (resolved === undefined || resolved.length === 0) {
       throw new Error(`Environment variable ${name} is not set (or is empty)`);
