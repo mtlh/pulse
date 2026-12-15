@@ -1,0 +1,49 @@
+{
+  "preset": "mobile",
+  "runs": 3,
+  "urls": [],
+  "actions": [
+    {
+      "name": "home",
+      "label": "Home page load",
+      "kind": "page",
+      "url": "https://mtlh.vercel.app/"
+    },
+    {
+      "name": "home-interaction",
+      "label": "Home interaction",
+      "kind": "ui",
+      "url": "https://mtlh.vercel.app/",
+      "steps": [
+        { "action": "waitFor", "selector": "main", "metric": "contentVisible" },
+        { "action": "scroll", "selector": "main", "metric": "scrollToContent" }
+      ],
+      "budgets": {
+        "duration": { "max": "3s", "regression": 20 },
+        "contentVisible": { "max": "2s", "regression": 20, "label": "Content visible" }
+      }
+    },
+    {
+      "name": "production-build",
+      "label": "Production build",
+      "kind": "command",
+      "command": "npm",
+      "args": ["run", "build"],
+      "runs": 1,
+      "timeoutMs": 300000,
+      "budgets": {
+        "duration": { "max": "2m", "regression": 25, "severity": "warn", "label": "Build time" }
+      }
+    }
+  ],
+  "budgets": {
+    "lcp": { "max": "2.5s", "regression": 10 },
+    "cls": { "max": 0.05, "regression": 20 },
+    "tbt": { "max": "200ms", "severity": "warn" },
+    "js": { "max": "250kb", "regression": 10 },
+    "images": { "max": "600kb", "regression": 10 },
+    "requests": { "max": 90, "regression": 10 },
+    "a11y": { "maxViolations": 12, "maxNew": 0 }
+  },
+  "report": { "outDir": ".pulse" }
+}

@@ -111,7 +111,7 @@ function checkFor(checks: ReturnType<typeof reportEntry>['checks'], metric: stri
 
 describe('buildReport', () => {
   it('exports the report version', () => {
-    expect(REPORT_VERSION).toBe('5');
+    expect(REPORT_VERSION).toBe('6');
   });
 
   it('records the audit method and the budgets a fast pre-check enforced', () => {

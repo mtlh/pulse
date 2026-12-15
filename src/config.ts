@@ -8,16 +8,22 @@ import {
 } from './metrics.js';
 import type {
   A11yBudget,
+  ActionBudgetSet,
+  ApiAction,
   ApiBudgetSet,
   ApiTarget,
   AuditResult,
   BudgetRule,
   BudgetSet,
+  ConfigAction,
   HttpMethod,
+  PageAction,
   PageTarget,
+  ProbeAction,
   ProbeBudgetSet,
   ProbeTarget,
   PulseConfig,
+  ResolvedAction,
   ResolvedApiTarget,
   ResolvedPageConfig,
   ResolvedProbeTarget,
@@ -25,7 +31,7 @@ import type {
 import { DEFAULT_CONCURRENCY, DEFAULT_TIMEOUT_MS } from './util/defaults.js';
 import { errorMessage, isEnoent } from './util/errors.js';
 import { readJsonFile, writeJsonFile } from './util/files.js';
-import { parseCount, parsePercent } from './util/units.js';
+import { parseBytes, parseCount, parseDuration, parsePercent } from './util/units.js';
 
 type MetricKey = BudgetMetricKey;
 
@@ -152,6 +158,37 @@ function defaultApiBudgets(): ApiBudgetSet {
   };
 }
 
+// Generic action metrics are mostly durations, but a consumer may budget a
+// byte-sized metric (`format: "bytes"`); accept either unit spelling.
+function parseActionMax(value: unknown): unknown {
+  const duration = parseDuration(value);
+  return duration === value ? parseBytes(value) : duration;
+}
+
+const actionBudgetRuleSchema = z
+  .object({
+    max: z.preprocess(parseActionMax, z.number().nonnegative()).optional(),
+    regression: z.preprocess(parsePercent, z.number().nonnegative().max(100)).optional(),
+    severity: z.enum(['error', 'warn']).optional(),
+    label: z.string().min(1).optional(),
+    format: z.enum(['ms', 'score', 'bytes', 'count']).optional(),
+  })
+  .strict()
+  .refine((rule) => rule.max !== undefined || rule.regression !== undefined, {
+    error: 'A budget rule must set max or regression.',
+  });
+
+const actionBudgetsSchema = z.record(
+  z.string().min(1),
+  actionBudgetRuleSchema,
+) as unknown as z.ZodType<ActionBudgetSet>;
+
+function defaultActionBudgets(): ActionBudgetSet {
+  return {
+    duration: { regression: 20, severity: 'warn' },
+  };
+}
+
 const HTTP_METHODS = [
   'GET',
   'HEAD',
@@ -251,6 +288,144 @@ const pageTargetSchema = z
   })
   .strict();
 
+const actionNameSchema = z
+  .string()
+  .min(1)
+  .regex(
+    /^[A-Za-z0-9][A-Za-z0-9-_]*$/,
+    'Action names must start alphanumeric and contain only letters, digits, "-" or "_".',
+  );
+
+const actionRunsSchema = z.number().int().min(1).max(20).optional();
+const actionTimeoutSchema = z.number().int().positive().optional();
+const metricNameSchema = z.string().min(1).optional();
+
+const uiStepSchema = z.discriminatedUnion('action', [
+  z
+    .object({
+      action: z.literal('navigate'),
+      url: auditUrlSchema.optional(),
+      waitUntil: z.enum(['load', 'domcontentloaded', 'networkidle0']).optional(),
+      metric: metricNameSchema,
+    })
+    .strict(),
+  z.object({ action: z.literal('click'), selector: z.string().min(1), metric: metricNameSchema }).strict(),
+  z
+    .object({
+      action: z.literal('fill'),
+      selector: z.string().min(1),
+      value: z.string(),
+      metric: metricNameSchema,
+    })
+    .strict(),
+  z.object({ action: z.literal('press'), key: z.string().min(1), metric: metricNameSchema }).strict(),
+  z
+    .object({
+      action: z.literal('waitFor'),
+      selector: z.string().min(1),
+      timeoutMs: actionTimeoutSchema,
+      metric: metricNameSchema,
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('waitForText'),
+      text: z.string().min(1),
+      timeoutMs: actionTimeoutSchema,
+      metric: metricNameSchema,
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('waitForUrl'),
+      includes: z.string().min(1),
+      timeoutMs: actionTimeoutSchema,
+      metric: metricNameSchema,
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('scroll'),
+      selector: z.string().min(1).optional(),
+      y: z.number().int().nonnegative().optional(),
+      metric: metricNameSchema,
+    })
+    .strict()
+    .refine((step) => step.selector !== undefined || step.y !== undefined, {
+      error: 'A scroll step must set selector or y.',
+    }),
+  z
+    .object({ action: z.literal('wait'), ms: z.number().int().nonnegative(), metric: metricNameSchema })
+    .strict(),
+]);
+
+const pageActionSchema = z
+  .object({
+    ...pageTargetSchema.shape,
+    name: actionNameSchema,
+    label: z.string().min(1).optional(),
+    kind: z.literal('page'),
+    timeoutMs: actionTimeoutSchema,
+  })
+  .strict();
+
+const apiActionSchema = z
+  .object({
+    ...apiTargetSchema.shape,
+    name: actionNameSchema,
+    label: z.string().min(1).optional(),
+    kind: z.literal('api'),
+  })
+  .strict();
+
+const probeActionSchema = z
+  .object({
+    ...probeTargetSchema.shape,
+    name: actionNameSchema,
+    label: z.string().min(1).optional(),
+    kind: z.literal('probe'),
+  })
+  .strict();
+
+const uiActionSchema = z
+  .object({
+    name: actionNameSchema,
+    label: z.string().min(1).optional(),
+    kind: z.literal('ui'),
+    url: auditUrlSchema,
+    preset: z.enum(['mobile', 'desktop']).optional(),
+    auth: authSchema.optional(),
+    expect: pageExpectationSchema.optional(),
+    steps: z.array(uiStepSchema).min(1),
+    runs: z.number().int().min(1).max(10).optional(),
+    timeoutMs: actionTimeoutSchema,
+    budgets: actionBudgetsSchema.optional(),
+  })
+  .strict();
+
+const commandActionSchema = z
+  .object({
+    name: actionNameSchema,
+    label: z.string().min(1).optional(),
+    kind: z.literal('command'),
+    command: z.string().min(1),
+    args: z.array(z.string()).optional(),
+    env: z.record(z.string(), z.string()).optional(),
+    cwd: z.string().min(1).optional(),
+    runs: actionRunsSchema,
+    timeoutMs: actionTimeoutSchema,
+    budgets: actionBudgetsSchema.optional(),
+  })
+  .strict();
+
+const configActionSchema = z.discriminatedUnion('kind', [
+  pageActionSchema,
+  apiActionSchema,
+  probeActionSchema,
+  uiActionSchema,
+  commandActionSchema,
+]) as unknown as z.ZodType<ConfigAction>;
+
 export const configSchema = z
   .object({
     preset: z.enum(['mobile', 'desktop']).default('mobile'),
@@ -266,6 +441,8 @@ export const configSchema = z
     probeBudgets: probeBudgetsSchema.default(defaultProbeBudgets),
     api: z.array(apiTargetSchema).default([]),
     apiBudgets: apiBudgetsSchema.default(defaultApiBudgets),
+    actions: z.array(configActionSchema).default([]),
+    actionBudgets: actionBudgetsSchema.default(defaultActionBudgets),
     report: z
       .object({
         outDir: z.string().min(1).default('.pulse'),
@@ -274,9 +451,17 @@ export const configSchema = z
       .prefault({}),
   })
   .strict()
-  .refine((config) => config.urls.length > 0 || config.api.length > 0 || config.probe.length > 0, {
-    error: 'Set at least one page URL, API endpoint or probe target.',
-    path: ['urls'],
+  .refine(
+    (config) =>
+      config.urls.length > 0 || config.api.length > 0 || config.probe.length > 0 || config.actions.length > 0,
+    {
+      error: 'Set at least one page URL, API endpoint, probe target or action.',
+      path: ['urls'],
+    },
+  )
+  .refine((config) => new Set(config.actions.map((action) => action.name)).size === config.actions.length, {
+    error: 'Action names must be unique.',
+    path: ['actions'],
   });
 
 export class PulseConfigError extends Error {
@@ -390,14 +575,65 @@ export function resolvePageConfig(config: PulseConfig, target: string | PageTarg
   };
 }
 
-/** One fully resolved config per URL, in declaration order. */
-export function resolveTargets(config: PulseConfig): ResolvedPageConfig[] {
-  return config.urls.map((target) => resolvePageConfig(config, target));
+function mergeActionBudgets(base: ActionBudgetSet | undefined, override?: ActionBudgetSet): ActionBudgetSet {
+  const merged: ActionBudgetSet = { ...(base ?? {}) };
+  if (!override) return merged;
+
+  for (const [key, rule] of Object.entries(override)) {
+    const mergedRule = mergeBudgetRule(base?.[key], rule);
+    if (mergedRule) {
+      merged[key] = {
+        ...mergedRule,
+        ...(rule.label !== undefined ? { label: rule.label } : {}),
+        ...(rule.format !== undefined ? { format: rule.format } : {}),
+      };
+    }
+  }
+  return merged;
 }
 
-/** One fully resolved target per API endpoint, in declaration order. */
+/**
+ * Page actions are aliases for URL targets: they resolve into the same list
+ * (and therefore the same `preset::url` baselines) as `urls` entries.
+ */
+export function resolveTargets(config: PulseConfig): ResolvedPageConfig[] {
+  const fromUrls = config.urls.map((target) => resolvePageConfig(config, target));
+  const fromActions = (config.actions ?? [])
+    .filter((action): action is PageAction => action.kind === 'page')
+    .map((action) =>
+      resolvePageConfig(config, {
+        url: action.url,
+        preset: action.preset,
+        runs: action.runs,
+        auth: action.auth,
+        expect: action.expect,
+        budgets: action.budgets,
+      }),
+    );
+  return [...fromUrls, ...fromActions];
+}
+
+function toApiTarget(action: ApiAction): ApiTarget {
+  return {
+    url: action.url,
+    method: action.method,
+    headers: action.headers,
+    body: action.body,
+    auth: action.auth,
+    runs: action.runs,
+    timeoutMs: action.timeoutMs,
+    expectStatus: action.expectStatus,
+    budgets: action.budgets,
+  };
+}
+
+/** One fully resolved target per API endpoint, in declaration order (including `api` actions). */
 export function resolveApiTargets(config: PulseConfig): ResolvedApiTarget[] {
-  return (config.api ?? []).map((target: ApiTarget) => ({
+  const declared: ApiTarget[] = [
+    ...(config.api ?? []),
+    ...(config.actions ?? []).filter((action): action is ApiAction => action.kind === 'api').map(toApiTarget),
+  ];
+  return declared.map((target: ApiTarget) => ({
     url: target.url,
     method: target.method ?? 'GET',
     headers: target.headers,
@@ -411,9 +647,28 @@ export function resolveApiTargets(config: PulseConfig): ResolvedApiTarget[] {
   }));
 }
 
-/** One fully resolved target per probe, in declaration order. */
+/** One fully resolved target per probe, in declaration order (including `probe` actions). */
 export function resolveProbeTargets(config: PulseConfig): ResolvedProbeTarget[] {
-  return (config.probe ?? []).map((target: ProbeTarget, index) => ({
+  const declared: ProbeTarget[] = [
+    ...(config.probe ?? []),
+    ...(config.actions ?? [])
+      .filter((action): action is ProbeAction => action.kind === 'probe')
+      .map((action): ProbeTarget => ({
+        name: action.name,
+        url: action.url,
+        command: action.command,
+        args: action.args,
+        env: action.env,
+        cwd: action.cwd,
+        runs: action.runs,
+        timeoutMs: action.timeoutMs,
+        freshProfile: action.freshProfile,
+        trace: action.trace,
+        waitForMarks: action.waitForMarks,
+        budgets: action.budgets,
+      })),
+  ];
+  return declared.map((target: ProbeTarget, index) => ({
     name: target.name ?? `probe-${index + 1}`,
     url: target.url,
     command: target.command,
@@ -428,6 +683,50 @@ export function resolveProbeTargets(config: PulseConfig): ResolvedProbeTarget[] 
     waitForMarks: target.waitForMarks ?? [],
     budgets: mergeProbeBudgets(config.probeBudgets, target.budgets),
   }));
+}
+
+/**
+ * One fully resolved generic action (`ui`/`command`) per declaration, in
+ * order. `page`/`api`/`probe` actions are not returned here: they resolve
+ * into `resolveTargets`/`resolveApiTargets`/`resolveProbeTargets`.
+ */
+export function resolveActions(config: PulseConfig): ResolvedAction[] {
+  const resolved: ResolvedAction[] = [];
+  for (const action of config.actions ?? []) {
+    if (action.kind === 'ui') {
+      resolved.push({
+        name: action.name,
+        label: action.label ?? action.name,
+        kind: 'ui',
+        url: action.url,
+        preset: action.preset ?? config.preset,
+        auth: action.auth,
+        expect: action.expect,
+        steps: action.steps,
+        args: [],
+        env: {},
+        runs: action.runs ?? config.runs,
+        retries: config.retries ?? 1,
+        timeoutMs: action.timeoutMs ?? config.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+        budgets: mergeActionBudgets(config.actionBudgets, action.budgets),
+      });
+    } else if (action.kind === 'command') {
+      resolved.push({
+        name: action.name,
+        label: action.label ?? action.name,
+        kind: 'command',
+        command: action.command,
+        args: action.args ?? [],
+        env: action.env ?? {},
+        cwd: action.cwd,
+        runs: action.runs ?? config.runs,
+        retries: config.retries ?? 1,
+        timeoutMs: action.timeoutMs ?? config.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+        budgets: mergeActionBudgets(config.actionBudgets, action.budgets),
+      });
+    }
+  }
+  return resolved;
 }
 
 /** The URL from a config that `resolveTargets` has reduced to one target. */
@@ -542,6 +841,8 @@ export function defaultConfig(urls: string[]): PulseConfig {
       },
     },
     apiBudgets: defaultApiBudgets(),
+    actions: [],
+    actionBudgets: defaultActionBudgets(),
     report: { outDir: '.pulse' },
   };
 }
@@ -595,6 +896,11 @@ export async function writeConfig(path: string, config: PulseConfig): Promise<vo
   if (!clean.probe || clean.probe.length === 0) {
     delete serializable.probe;
     delete serializable.probeBudgets;
+  }
+
+  if (!clean.actions || clean.actions.length === 0) {
+    delete serializable.actions;
+    delete serializable.actionBudgets;
   }
 
   const api = (clean.api ?? []).map(serializeApiTarget);

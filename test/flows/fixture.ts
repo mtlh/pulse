@@ -95,6 +95,34 @@ function dashboardHtml(): string {
 </html>`;
 }
 
+/** Interactive page for ui actions: filtering takes a beat, then results appear. */
+function interactiveHtml(): string {
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pulse fixture interactive</title>
+  <link rel="icon" href="data:,">
+  <style>body { margin: 0; font-family: system-ui, sans-serif; }</style>
+</head>
+<body><main>
+  <h1>Interactive fixture</h1>
+  <input id="query" type="search" aria-label="Query">
+  <button id="filter-btn" type="button">Filter</button>
+  <div id="results" hidden>12 results</div>
+</main>
+<script>
+  document.getElementById('filter-btn').addEventListener('click', function () {
+    setTimeout(function () {
+      document.getElementById('results').hidden = false;
+    }, 250);
+  });
+</script>
+</body>
+</html>`;
+}
+
 function html(extraViolation: boolean): string {
   return `<!doctype html>
 <html lang="en">
@@ -168,6 +196,15 @@ export async function startFixture(): Promise<FixtureSite> {
         'cache-control': 'no-store',
       });
       response.end(dashboardHtml());
+      return;
+    }
+
+    if (pathname === '/interactive') {
+      response.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+      });
+      response.end(interactiveHtml());
       return;
     }
 
