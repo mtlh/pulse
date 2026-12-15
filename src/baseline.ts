@@ -332,35 +332,42 @@ function migrateV1(results: Record<string, unknown>, path: string): BaselineFile
  * request can change, so every value that feeds a comparison is checked: a
  * malformed metric is an error, not a silently disabled budget.
  */
+/**
+ * Validates and migrates already-read baseline JSON. Split out of
+ * `readBaseline` so callers that also need the raw file (doctor reports the
+ * stored version) do not read and parse the same file twice.
+ */
+export function parseBaseline(parsed: unknown, path: string): BaselineFile {
+  if (!isRecord(parsed) || !isRecord(parsed.results)) {
+    throw new Error(`Unsupported baseline format in ${path}`);
+  }
+
+  if (parsed.version === 1) return migrateV1(parsed.results, path);
+  if (parsed.version === 2) {
+    // v2 had no API results; keep its page entries and start the API side empty.
+    return {
+      version: BASELINE_VERSION,
+      results: normalizeResults(parsed.results, path),
+      apiResults: {},
+    };
+  }
+  if (parsed.version === 3) {
+    return {
+      version: BASELINE_VERSION,
+      results: normalizeResults(parsed.results, path),
+      apiResults: isRecord(parsed.apiResults) ? normalizeApiResults(parsed.apiResults, path) : {},
+      probeResults: isRecord(parsed.probeResults) ? normalizeProbeResults(parsed.probeResults, path) : {},
+      actionResults: isRecord(parsed.actionResults) ? normalizeActionResults(parsed.actionResults, path) : {},
+    };
+  }
+
+  throw new Error(`Unsupported baseline format in ${path}`);
+}
+
 export async function readBaseline(path: string): Promise<BaselineFile> {
   try {
     const parsed: unknown = await readJsonFile(path);
-    if (!isRecord(parsed) || !isRecord(parsed.results)) {
-      throw new Error(`Unsupported baseline format in ${path}`);
-    }
-
-    if (parsed.version === 1) return migrateV1(parsed.results, path);
-    if (parsed.version === 2) {
-      // v2 had no API results; keep its page entries and start the API side empty.
-      return {
-        version: BASELINE_VERSION,
-        results: normalizeResults(parsed.results, path),
-        apiResults: {},
-      };
-    }
-    if (parsed.version === 3) {
-      return {
-        version: BASELINE_VERSION,
-        results: normalizeResults(parsed.results, path),
-        apiResults: isRecord(parsed.apiResults) ? normalizeApiResults(parsed.apiResults, path) : {},
-        probeResults: isRecord(parsed.probeResults) ? normalizeProbeResults(parsed.probeResults, path) : {},
-        actionResults: isRecord(parsed.actionResults)
-          ? normalizeActionResults(parsed.actionResults, path)
-          : {},
-      };
-    }
-
-    throw new Error(`Unsupported baseline format in ${path}`);
+    return parseBaseline(parsed, path);
   } catch (error) {
     if (isEnoent(error)) {
       return { version: BASELINE_VERSION, results: {}, apiResults: {} };
