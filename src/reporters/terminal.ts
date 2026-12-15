@@ -1,9 +1,16 @@
 import pc from 'picocolors';
 import { checkViews } from '../checks.js';
 import { formatValue } from '../format.js';
-import type { ApiReportEntry, Check, ProbeReportEntry, PulseReport, ReportEntry } from '../types.js';
+import type {
+  ActionReportEntry,
+  ApiReportEntry,
+  Check,
+  ProbeReportEntry,
+  PulseReport,
+  ReportEntry,
+} from '../types.js';
 import { padRight, truncate } from '../util/text.js';
-import { apiSpreadParts, probeSpreadParts, spreadParts } from './spread.js';
+import { actionSpreadParts, apiSpreadParts, probeSpreadParts, spreadParts } from './spread.js';
 
 const SPREAD_PREFIX = '  spread   ';
 const SPREAD_WIDTH = 100;
@@ -86,6 +93,18 @@ function printApiEntry(entry: ApiReportEntry): void {
   if (spread) console.log(pc.dim(spread));
 }
 
+function printActionEntry(entry: ActionReportEntry): void {
+  console.log('');
+  console.log(pc.bold(entry.url ? `${entry.label} — ${entry.url}` : entry.label));
+  console.log(
+    pc.dim(`  ${entry.kind} action · ${entry.result.runs} run${entry.result.runs === 1 ? '' : 's'}`),
+  );
+  printChecks(entry.checks);
+
+  const spread = spreadLine(actionSpreadParts(entry));
+  if (spread) console.log(pc.dim(spread));
+}
+
 function printProbeEntry(entry: ProbeReportEntry): void {
   console.log('');
   console.log(pc.bold(entry.url ? `${entry.name} — ${entry.url}` : entry.name));
@@ -98,17 +117,21 @@ function printProbeEntry(entry: ProbeReportEntry): void {
 
 export function printReport(report: PulseReport): void {
   console.log('');
+  const presetLabel =
+    report.presets.join(' + ') ||
+    (report.probeResults?.length ? 'probe' : report.actionResults?.length ? 'actions' : 'API');
   console.log(
     `${pc.bold('pulse')} ${pc.dim(
-      `${report.presets.join(' + ') || (report.probeResults?.length ? 'probe' : 'API')} · ${report.runs} run${
-        report.runs === 1 ? '' : 's'
-      } · ${report.generatedAt}`,
+      `${presetLabel} · ${report.runs} run${report.runs === 1 ? '' : 's'} · ${report.generatedAt}`,
     )}`,
   );
 
   const apiResults = report.apiResults ?? [];
   const probeResults = report.probeResults ?? [];
-  const hasBothKinds = report.results.length > 0 && (apiResults.length > 0 || probeResults.length > 0);
+  const actionResults = report.actionResults ?? [];
+  const hasBothKinds =
+    report.results.length > 0 &&
+    (apiResults.length > 0 || probeResults.length > 0 || actionResults.length > 0);
 
   if (hasBothKinds) {
     console.log('');
@@ -130,6 +153,13 @@ export function printReport(report: PulseReport): void {
   }
 
   for (const entry of probeResults) printProbeEntry(entry);
+
+  if (actionResults.length > 0) {
+    console.log('');
+    console.log(pc.bold('Actions'));
+  }
+
+  for (const entry of actionResults) printActionEntry(entry);
 
   console.log('');
   const summary = [

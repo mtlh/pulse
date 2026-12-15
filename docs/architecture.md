@@ -83,8 +83,14 @@ No reporter reads `BudgetRule` directly, recomputes a delta, or counts statuses 
 
 ## 5. Pipeline boundaries
 
-- `config.ts` validates and resolves; it owns defaults and merges.
-- `runner.ts` / `api.ts` measure; they return `AuditResult` / `ApiResult` with `samples`.
+- `config.ts` validates and resolves; it owns defaults and merges. `page`/`api`/`probe`
+  actions resolve into the existing target lists; `ui`/`command` actions resolve via
+  `resolveActions`.
+- `runner.ts` / `api.ts` / `probe.ts` / `actions.ts` measure; they return `AuditResult` /
+  `ApiResult` / `ProbeResult` / `ActionResult` with `samples`. `actions.ts` is the generic
+  consumer-defined adapter (UI steps, shell commands, custom executors): it owns N runs,
+  retries, timeouts and per-metric medians over a free-form metric bag, and nothing about
+  budgets — `compare.ts` owns those.
 - `extract.ts` maps Lighthouse's LHR into the registry's metrics.
 - `fast.ts` decides whether the cheap pre-check is trustworthy; it escalates by default.
 - `compare.ts` only evaluates budgets and accessibility debt.

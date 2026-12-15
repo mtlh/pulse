@@ -150,21 +150,26 @@ failure land in the PR.
 1. **[x] More budgets:** `fcp`, `ttfb`, `css`, `fonts`, `total`, `thirdPartyBytes`,
    `thirdPartyRequests` and `longTasks` shipped. Keep TBT; do **not** promise
    INP from lab data (INP is field-only, so it is a documented non-goal).
-2. **[x] A11y impact gating.** Per-node impact and `maxNewByImpact` buckets shipped in
+2. **[x] Consumer-defined actions:** a unified `actions` block (page/api/probe
+   aliases plus `ui` step sequences, timed shell `command`s and programmatic
+   `custom` executors) benchmarked through the same median/baseline/budget/report
+   pipeline, with Electron launches as the motivating probe/custom case. See
+   `docs/actions.md`.
+3. **[x] A11y impact gating.** Per-node impact and `maxNewByImpact` buckets shipped in
    this tree, and the violation key includes `failureSummary` with a v1-baseline fallback.
    A rule allowlist (`ignoreRules`) shipped; per-rule expiry remains.
-3. **[~] Reachability:** bearer/Basic page auth with `${ENV_VAR}` substitution and an `api`
+4. **[~] Reachability:** bearer/Basic page auth with `${ENV_VAR}` substitution and an `api`
    list for authenticated timing checks shipped in this tree. `auth.cookies` and a
    `lighthouse` block for `configPath`, flags and category opt-in remain. Secrets stay in CI
    env.
-4. **[ ] CI surfaces:** opt-in `--pr-comment` (hidden marker, update in place, GitHub REST via
+5. **[ ] CI surfaces:** opt-in `--pr-comment` (hidden marker, update in place, GitHub REST via
    `fetch`, no Octokit dependency), `--sarif <path>` for accessibility, and GitHub
    `::error`/`::warning` annotations for failed checks.
-5. **[ ] Baseline helpers:** `pulse baseline pull/push` for artifact or branch storage, so the
+6. **[ ] Baseline helpers:** `pulse baseline pull/push` for artifact or branch storage, so the
    PR job cannot silently run without `main`'s baseline.
-6. **[~] CLI ergonomics:** `--json`, `--quiet`, `--fail-on warn` and `pulse doctor` shipped in
+7. **[~] CLI ergonomics:** `--json`, `--quiet`, `--fail-on warn` and `pulse doctor` shipped in
    this tree. `--start "<cmd>"` + `--wait-for <url>` for local dev servers remains.
-7. **[~] Reporting:** the cross-URL summary table and third-party section shipped in this tree.
+8. **[~] Reporting:** the cross-URL summary table and third-party section shipped in this tree.
    A "fix first" list ranked by bytes, LCP element and top axe rule remains.
 
 Acceptance:

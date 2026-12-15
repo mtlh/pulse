@@ -5,6 +5,7 @@ export {
   defaultConfig,
   loadConfig,
   PulseConfigError,
+  resolveActions,
   resolveApiTargets,
   resolvePageConfig,
   resolveProbeTargets,
@@ -12,6 +13,15 @@ export {
   targetUrl,
   writeConfig,
 } from './config.js';
+export {
+  medianActionMetrics,
+  parseActionMetricBag,
+  presentActionMetrics,
+  runCommandAction,
+  runCustomAction,
+  runUiAction,
+} from './actions.js';
+export type { CustomActionContext, CustomActionDefinition, UiActionDeps } from './actions.js';
 export { auditTargets, createAuditSession, runAudit, pickMedianRun } from './runner.js';
 export type {
   AuditOptions,
@@ -87,6 +97,7 @@ export {
 export type { ChromeLookup, ChromeLookupOptions, ChromeSandbox, ChromeSandboxOptions } from './chrome.js';
 export { extractResult, worstImpact, isA11yImpact } from './extract.js';
 export {
+  compareActionResult,
   compareApiResult,
   compareProbeResult,
   compareResult,
@@ -99,14 +110,23 @@ export {
   filterIgnoredViolations,
   violationKey,
 } from './compare.js';
-export type { ApiCompareOptions } from './compare.js';
-export { apiReportEntry, buildReport, probeReportEntry, reportEntry, REPORT_VERSION } from './report.js';
-export type { ApiReportInput, ProbeReportInput, ReportInput } from './report.js';
+export type { ActionCompareOptions, ApiCompareOptions } from './compare.js';
 export {
+  actionReportEntry,
+  apiReportEntry,
+  buildReport,
+  probeReportEntry,
+  reportEntry,
+  REPORT_VERSION,
+} from './report.js';
+export type { ActionReportInput, ApiReportInput, ProbeReportInput, ReportInput } from './report.js';
+export {
+  actionBaselineKey,
   apiBaselineKey,
   BASELINE_VERSION,
   baselineKey,
   baselinePath,
+  comparableActionBaseline,
   comparableApiBaseline,
   comparableBaseline,
   comparableProbeBaseline,
@@ -119,6 +139,8 @@ export {
 } from './baseline.js';
 export { printReport } from './reporters/terminal.js';
 export {
+  actionSpreadParts,
+  actionSpreadRows,
   apiSpreadParts,
   apiSpreadRows,
   probeSpreadParts,

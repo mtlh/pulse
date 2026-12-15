@@ -10,6 +10,8 @@ import type {
   A11yImpact,
   A11yNode,
   A11yViolation,
+  ActionBudgetSet,
+  ActionResult,
   ApiBudgetSet,
   ApiResult,
   AuditResult,
@@ -500,6 +502,74 @@ export function compareProbeResult(
     reason: hasData
       ? 'within budget'
       : (current.diagnosis ?? 'probe produced no trace marks; nothing was measured'),
+  });
+
+  return checks;
+}
+
+export interface ActionCompareOptions {
+  budgets: ActionBudgetSet;
+  strict?: boolean;
+}
+
+/**
+ * Budgets a generic (ui/command/custom) action. Metric names are
+ * consumer-defined, so the label and format come from the budget rule
+ * (`label`/`format`, defaulting to the key and `ms`). A budgeted metric the
+ * action never produced fails with the diagnosis instead of passing on 0,
+ * and an action that produced nothing at all always fails.
+ */
+export function compareActionResult(
+  current: ActionResult,
+  baseline: ActionResult | null,
+  options: ActionCompareOptions,
+): Check[] {
+  const checks: Check[] = [];
+  const present = new Set(current.presentMetrics ?? []);
+
+  for (const [metric, rule] of Object.entries(options.budgets)) {
+    if (!budgetRuleConfigured(rule)) continue;
+    const format = rule.format ?? 'ms';
+    const check = evaluateBudget({
+      metric,
+      label: rule.label ?? metric,
+      value: current.metrics[metric] ?? 0,
+      baselineValue: baseline?.metrics[metric],
+      rule,
+      format,
+      defaultSeverity: 'error',
+      strict: options.strict === true,
+    });
+    if (!present.has(metric)) {
+      checks.push({
+        ...check,
+        value: 0,
+        formatted: 'no data',
+        status: 'fail',
+        severity: 'error',
+        reason: current.diagnosis ?? `action produced no data for ${rule.label ?? metric}`,
+      });
+      continue;
+    }
+    checks.push(check);
+  }
+
+  const hasData = present.size > 0;
+  checks.push({
+    metric: 'actionData',
+    label: 'Action data',
+    value: present.size,
+    formatted: hasData ? `${present.size} metric${present.size === 1 ? '' : 's'}` : 'no data',
+    format: 'count',
+    max: 0,
+    baseline: baseline?.presentMetrics?.length,
+    baselineFormatted:
+      baseline?.presentMetrics !== undefined ? String(baseline.presentMetrics.length) : undefined,
+    status: hasData ? 'pass' : 'fail',
+    severity: 'error',
+    reason: hasData
+      ? 'within budget'
+      : (current.diagnosis ?? 'action produced no metrics; nothing was measured'),
   });
 
   return checks;

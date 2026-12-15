@@ -197,6 +197,164 @@ export interface ApiTarget {
   budgets?: Partial<ApiBudgetSet>;
 }
 
+/**
+ * Consumer-defined actions: the consumer declares *what* to measure (a page
+ * load, an API call, an Electron launch, a sequence of UI steps, a shell
+ * command, or — programmatically — arbitrary code) and Pulse owns the rest:
+ * N runs, the median, the baseline, budgets, reporting and the exit code.
+ *
+ * `page`, `api` and `probe` actions are aliases that resolve into the existing
+ * `urls`/`api`/`probe` pipelines (so their baselines and reports are
+ * unchanged). `ui` and `command` actions produce a generic numeric metric bag
+ * that is budgeted through the same machinery. Programmatic consumers can
+ * define a `custom` action (see `CustomActionDefinition`) for drivers Pulse
+ * does not ship, such as Playwright's Electron launcher.
+ */
+export type ActionKind = 'page' | 'api' | 'probe' | 'ui' | 'command' | 'custom';
+
+/** Output format for a generic action metric, mirroring `ValueFormat`. */
+export type ActionValueFormat = 'ms' | 'score' | 'bytes' | 'count';
+
+export interface ActionBudgetRule extends BudgetRule {
+  /** Display label for the metric. Defaults to the metric key. */
+  label?: string;
+  /** How to format values. Defaults to `ms` (action metrics are timings unless declared). */
+  format?: ActionValueFormat;
+}
+
+/** Budgets for a generic action: metric name -> rule. Metric names are consumer-defined. */
+export type ActionBudgetSet = Record<string, ActionBudgetRule>;
+
+/**
+ * One declarative UI step, executed in Chrome via Puppeteer. Each step's
+ * duration is recorded under `metric` (default: the step's action name;
+ * repeats of a default name overwrite, so name metrics you budget on).
+ * `duration` for the whole run is always recorded.
+ */
+export type UiStep =
+  | {
+      action: 'navigate';
+      url?: string;
+      waitUntil?: 'load' | 'domcontentloaded' | 'networkidle0';
+      metric?: string;
+    }
+  | { action: 'click'; selector: string; metric?: string }
+  | { action: 'fill'; selector: string; value: string; metric?: string }
+  | { action: 'press'; key: string; metric?: string }
+  | { action: 'waitFor'; selector: string; timeoutMs?: number; metric?: string }
+  | { action: 'waitForText'; text: string; timeoutMs?: number; metric?: string }
+  | { action: 'waitForUrl'; includes: string; timeoutMs?: number; metric?: string }
+  | { action: 'scroll'; selector?: string; y?: number; metric?: string }
+  | { action: 'wait'; ms: number; metric?: string };
+
+/** Shared envelope for every config-declared action. */
+interface ActionEnvelope {
+  /** Stable identity: baseline key and report heading. Required and unique. */
+  name: string;
+  /** Human-readable label shown in reports. Defaults to `name`. */
+  label?: string;
+  runs?: number;
+  timeoutMs?: number;
+}
+
+export interface PageAction extends ActionEnvelope {
+  kind: 'page';
+  url: string;
+  preset?: Preset;
+  auth?: AuthConfig;
+  expect?: PageExpectation;
+  budgets?: Partial<BudgetSet>;
+}
+
+export interface ApiAction extends ActionEnvelope {
+  kind: 'api';
+  url: string;
+  method?: HttpMethod;
+  headers?: Record<string, string>;
+  body?: string;
+  auth?: AuthConfig;
+  expectStatus?: number | number[];
+  budgets?: Partial<ApiBudgetSet>;
+}
+
+export interface ProbeAction extends ActionEnvelope, Omit<ProbeTarget, 'name' | 'budgets'> {
+  kind: 'probe';
+  budgets?: Partial<ProbeBudgetSet>;
+}
+
+export interface UiAction extends ActionEnvelope {
+  kind: 'ui';
+  /** Starting URL; a `navigate` step without `url` returns here. */
+  url: string;
+  preset?: Preset;
+  auth?: AuthConfig;
+  /** Guard checked after the steps finish (final URL / status / body text). */
+  expect?: PageExpectation;
+  steps: UiStep[];
+  budgets?: ActionBudgetSet;
+}
+
+/**
+ * A shell command run `runs` times. Wall-clock `duration` is always recorded;
+ * the command may also emit a JSON metric bag (`{ "coldStart": 412 }` or
+ * `{ "metrics": { … } }`) to `${PULSE_ACTION_METRICS_FILE}` (also exported in
+ * the environment) or as a JSON object on stdout. Placeholders in
+ * `command`/`args`/`env`: `${PULSE_ACTION_METRICS_FILE}`,
+ * `${PULSE_ACTION_INDEX}`; other values support `${ENV_VAR}` expansion.
+ */
+export interface CommandAction extends ActionEnvelope {
+  kind: 'command';
+  command: string;
+  args?: string[];
+  env?: Record<string, string>;
+  cwd?: string;
+  budgets?: ActionBudgetSet;
+}
+
+/** An action as declared in `.pulse.json`. `custom` actions are programmatic only. */
+export type ConfigAction = PageAction | ApiAction | ProbeAction | UiAction | CommandAction;
+
+/** A generic (ui/command/custom) action after global runs/timeout/budgets are applied. */
+export interface ResolvedAction {
+  name: string;
+  label: string;
+  kind: 'ui' | 'command' | 'custom';
+  url?: string;
+  preset?: Preset;
+  auth?: AuthConfig;
+  expect?: PageExpectation;
+  steps?: UiStep[];
+  command?: string;
+  args: string[];
+  env: Record<string, string>;
+  cwd?: string;
+  runs: number;
+  retries: number;
+  timeoutMs: number;
+  budgets: ActionBudgetSet;
+}
+
+/** One measured run of a generic action: consumer-named metric -> value. */
+export type ActionMetrics = Record<string, number>;
+
+export interface ActionResult {
+  name: string;
+  label: string;
+  kind: 'ui' | 'command' | 'custom';
+  /** URL the action started from, when it has one. */
+  url?: string;
+  runs: number;
+  capturedAt: string;
+  /** Median of the present values per metric. */
+  metrics: ActionMetrics;
+  /** One entry per measured run. */
+  samples?: ActionMetrics[];
+  /** Metrics present in at least one sample. */
+  presentMetrics?: string[];
+  /** Why the data is missing or thin, when it is. Always shown as a check note. */
+  diagnosis?: string;
+}
+
 export interface PulseConfig {
   preset: Preset;
   runs: number;
@@ -222,6 +380,15 @@ export interface PulseConfig {
   api?: ApiTarget[];
   /** Defaults for every API endpoint; per-target budgets deep-merge over this block. */
   apiBudgets?: ApiBudgetSet;
+  /**
+   * Consumer-defined actions. `page`/`api`/`probe` kinds resolve into the
+   * lists above; `ui`/`command` kinds run here and share one generic
+   * median/baseline/budget pipeline. A config needs at least one target of
+   * any kind (page URL, API endpoint, probe or action).
+   */
+  actions?: ConfigAction[];
+  /** Defaults for every generic action budget; per-action budgets merge over this block. */
+  actionBudgets?: ActionBudgetSet;
   report: {
     outDir: string;
   };
@@ -434,6 +601,8 @@ export interface BaselineFile {
   results: Record<string, AuditResult>;
   apiResults?: Record<string, ApiResult>;
   probeResults?: Record<string, ProbeResult>;
+  /** Generic action results, keyed by `action::<name>`. */
+  actionResults?: Record<string, ActionResult>;
 }
 
 export interface Check {
@@ -483,6 +652,16 @@ export interface ProbeReportEntry {
   checks: Check[];
 }
 
+export interface ActionReportEntry {
+  name: string;
+  label: string;
+  kind: 'ui' | 'command' | 'custom';
+  url?: string;
+  result: ActionResult;
+  baseline: ActionResult | null;
+  checks: Check[];
+}
+
 export interface PulseReport {
   version: string;
   generatedAt: string;
@@ -494,6 +673,8 @@ export interface PulseReport {
   apiResults?: ApiReportEntry[];
   /** External probe timings (for example an Electron shell), kept separate. */
   probeResults?: ProbeReportEntry[];
+  /** Consumer-defined generic actions (ui/command/custom), kept separate. */
+  actionResults?: ActionReportEntry[];
   failed: number;
   warned: number;
   passed: number;
