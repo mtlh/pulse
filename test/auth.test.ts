@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { expandEnv, resolveAuthHeaders, resolveRequestHeaders } from '../src/auth.js';
+import { expandEnv, resolveAuthHeaders, resolveCookieHeader, resolveRequestHeaders } from '../src/auth.js';
 
 describe('environment expansion', () => {
   it('replaces ${VAR} placeholders', () => {
@@ -56,6 +56,45 @@ describe('auth headers', () => {
         },
       ),
     ).toEqual({ Authorization: expected });
+  });
+
+  it('builds a Cookie header from a raw header value', () => {
+    expect(
+      resolveAuthHeaders(
+        { type: 'cookie', header: 'olantis_demo=${PULSE_DEMO_VALUE}; theme=dark' },
+        { PULSE_DEMO_VALUE: '1' },
+      ),
+    ).toEqual({ Cookie: 'olantis_demo=1; theme=dark' });
+  });
+
+  it('builds a Cookie header from individual cookies', () => {
+    expect(
+      resolveCookieHeader(
+        {
+          type: 'cookie',
+          cookies: [
+            { name: 'olantis_demo', value: '${PULSE_DEMO_VALUE}' },
+            { name: 'theme', value: 'dark' },
+          ],
+        },
+        { PULSE_DEMO_VALUE: 'secret-value' },
+      ),
+    ).toBe('olantis_demo=secret-value; theme=dark');
+  });
+
+  it('refuses cookie values from non-Pulse environment variables', () => {
+    expect(() =>
+      resolveCookieHeader({ type: 'cookie', header: 'session=${SESSION_COOKIE}' }, { SESSION_COOKIE: 'x' }),
+    ).toThrow(/not available to Pulse/);
+  });
+
+  it('lets cookie auth win over a hand-written Cookie header', () => {
+    const headers = resolveRequestHeaders(
+      { type: 'cookie', cookies: [{ name: 'pulse_demo', value: '1' }] },
+      { cookie: 'pulse_demo=stale' },
+    );
+    expect(headers.Cookie).toBe('pulse_demo=1');
+    expect(headers.cookie).toBeUndefined();
   });
 
   it('expands custom headers and lets auth win over a hand-written Authorization', () => {

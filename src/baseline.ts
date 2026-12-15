@@ -1,3 +1,4 @@
+import { PROBE_METRIC_KEYS } from './metrics.js';
 import type {
   A11yViolation,
   ApiResult,
@@ -6,6 +7,7 @@ import type {
   BaselineFile,
   HttpMethod,
   Preset,
+  ProbeResult,
 } from './types.js';
 import { IMPACT_ORDER, isA11yImpact } from './util/a11y.js';
 import { isEnoent } from './util/errors.js';
@@ -176,6 +178,42 @@ function normalizeApiResult(value: unknown, context: BaselineContext): ApiResult
   return result;
 }
 
+function normalizeProbeResult(value: unknown, context: BaselineContext): ProbeResult {
+  if (!isRecord(value)) return invalid(context, 'probe entry must be an object');
+
+  const runs = finiteNumber(value.runs, context, 'runs');
+  if (!Number.isInteger(runs) || runs < 1) return invalid(context, 'runs must be a positive integer');
+
+  if (!isRecord(value.metrics)) return invalid(context, 'metrics must be an object');
+  for (const key of PROBE_METRIC_KEYS) {
+    if (value.metrics[key] !== undefined) finiteNumber(value.metrics[key], context, `metrics.${key}`);
+  }
+
+  requiredText(value.name, context, 'name');
+  if (value.url !== undefined) requiredText(value.url, context, 'url');
+  if (value.capturedAt !== undefined) requiredText(value.capturedAt, context, 'capturedAt');
+  if (value.presentMetrics !== undefined) {
+    if (!Array.isArray(value.presentMetrics)) return invalid(context, 'presentMetrics must be an array');
+    for (const key of value.presentMetrics as unknown[]) {
+      if (typeof key !== 'string' || !(PROBE_METRIC_KEYS as string[]).includes(key)) {
+        return invalid(context, `presentMetrics must only contain probe metric keys`);
+      }
+    }
+  }
+
+  const result = value as unknown as ProbeResult;
+  if (value.capturedAt === undefined) result.capturedAt = '';
+  return result;
+}
+
+function normalizeProbeResults(results: Record<string, unknown>, path: string): Record<string, ProbeResult> {
+  const normalized: Record<string, ProbeResult> = {};
+  for (const [key, value] of Object.entries(results)) {
+    normalized[key] = normalizeProbeResult(value, { path, key });
+  }
+  return normalized;
+}
+
 function normalizeResults(results: Record<string, unknown>, path: string): Record<string, AuditResult> {
   const normalized: Record<string, AuditResult> = {};
   for (const [key, value] of Object.entries(results)) {
@@ -202,6 +240,10 @@ export function baselineKey(preset: Preset, url: string): string {
 
 export function apiBaselineKey(method: HttpMethod, url: string): string {
   return `api::${method}::${url}`;
+}
+
+export function probeBaselineKey(name: string): string {
+  return `probe::${name}`;
 }
 
 function migrateV1(results: Record<string, unknown>, path: string): BaselineFile {
@@ -249,6 +291,7 @@ export async function readBaseline(path: string): Promise<BaselineFile> {
         version: BASELINE_VERSION,
         results: normalizeResults(parsed.results, path),
         apiResults: isRecord(parsed.apiResults) ? normalizeApiResults(parsed.apiResults, path) : {},
+        probeResults: isRecord(parsed.probeResults) ? normalizeProbeResults(parsed.probeResults, path) : {},
       };
     }
 
@@ -265,6 +308,9 @@ export async function writeBaseline(path: string, file: BaselineFile): Promise<v
   const next: BaselineFile = { version: BASELINE_VERSION, results: file.results };
   if (file.apiResults && Object.keys(file.apiResults).length > 0) {
     next.apiResults = file.apiResults;
+  }
+  if (file.probeResults && Object.keys(file.probeResults).length > 0) {
+    next.probeResults = file.probeResults;
   }
   await writeJsonFile(path, next);
 }
@@ -309,10 +355,22 @@ export function comparableApiBaseline(baseline: ApiResult | undefined, current: 
   return baseline;
 }
 
+/** A probe baseline is comparable only when the measured run count matches. */
+export function comparableProbeBaseline(
+  baseline: ProbeResult | undefined,
+  current: ProbeResult,
+): ProbeResult | null {
+  if (!baseline) return null;
+  if (baseline.name !== current.name) return null;
+  if (baseline.runs !== current.runs) return null;
+  return baseline;
+}
+
 export function mergeBaseline(
   file: BaselineFile,
   results: AuditResult[],
   apiResults: ApiResult[] = [],
+  probeResults: ProbeResult[] = [],
 ): BaselineFile {
   const next: BaselineFile = { version: BASELINE_VERSION, results: { ...file.results } };
   for (const result of results) {
@@ -324,6 +382,12 @@ export function mergeBaseline(
     api[apiBaselineKey(result.method, result.url)] = result;
   }
   if (Object.keys(api).length > 0) next.apiResults = api;
+
+  const probes = { ...(file.probeResults ?? {}) };
+  for (const result of probeResults) {
+    probes[probeBaselineKey(result.name)] = result;
+  }
+  if (Object.keys(probes).length > 0) next.probeResults = probes;
 
   return next;
 }
@@ -337,6 +401,7 @@ export function pruneBaseline(
   file: BaselineFile,
   keepKeys: Set<string>,
   keepApiKeys?: Set<string>,
+  keepProbeKeys?: Set<string>,
 ): BaselineFile {
   const results: Record<string, AuditResult> = {};
   for (const [key, result] of Object.entries(file.results)) {
@@ -350,6 +415,13 @@ export function pruneBaseline(
       if (!keepApiKeys || keepApiKeys.has(key)) apiResults[key] = result;
     }
     if (Object.keys(apiResults).length > 0) next.apiResults = apiResults;
+  }
+  if (file.probeResults) {
+    const probeResults: Record<string, ProbeResult> = {};
+    for (const [key, result] of Object.entries(file.probeResults)) {
+      if (!keepProbeKeys || keepProbeKeys.has(key)) probeResults[key] = result;
+    }
+    if (Object.keys(probeResults).length > 0) next.probeResults = probeResults;
   }
 
   return next;

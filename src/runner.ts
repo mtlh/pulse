@@ -11,6 +11,7 @@ import type {
   AuditMetrics,
   AuditResult,
   AuthConfig,
+  PageExpectation,
   Preset,
   WarmupMode,
 } from './types.js';
@@ -46,7 +47,10 @@ const DESKTOP_THROTTLING = {
 type LighthouseModule = typeof LighthouseNamespace;
 type LighthouseRunner = LighthouseModule['default'];
 interface PuppeteerPage {
+  setExtraHTTPHeaders?(headers: Record<string, string>): Promise<void>;
   goto(url: string, options: { waitUntil: 'load'; timeout: number }): Promise<unknown>;
+  evaluate<T>(fn: () => T): Promise<T>;
+  title(): Promise<string>;
   close(): Promise<void>;
 }
 interface PuppeteerBrowser {
@@ -121,8 +125,10 @@ export interface AuditOptions {
   runs: number;
   retries?: number;
   timeoutMs?: number;
-  /** Bearer or Basic auth, applied as an extra request header to every page request. */
+  /** Bearer, Basic or cookie auth, applied as an extra request header to every page request. */
   auth?: AuthConfig;
+  /** Intended-page guard; `textIncludes` triggers one pre-run navigation probe. */
+  expect?: PageExpectation;
   warmup?: WarmupMode;
   /**
    * Called as the warm-up and each measured run start and finish. Long CI
@@ -318,13 +324,18 @@ export function pickMedianRun(results: AuditResult[]): AuditResult {
  * third-party request can otherwise hold the warm-up for the full measured-run
  * timeout before the real audit even starts.
  */
-async function warmUpNavigation(url: string, chromePort: number): Promise<void> {
+async function warmUpNavigation(
+  url: string,
+  chromePort: number,
+  extraHeaders?: Record<string, string>,
+): Promise<void> {
   try {
     const puppeteer = await loadPuppeteer();
     const browser = await puppeteer.connect({ browserURL: `http://127.0.0.1:${chromePort}` });
     try {
       const page = await browser.newPage();
       try {
+        if (extraHeaders) await page.setExtraHTTPHeaders?.(extraHeaders);
         await page.goto(url, { waitUntil: 'load', timeout: WARMUP_TIMEOUT_MS });
       } finally {
         await page.close();
@@ -334,6 +345,46 @@ async function warmUpNavigation(url: string, chromePort: number): Promise<void> 
     }
   } catch {
     // A failed preload is not an audit failure; the measured runs follow.
+  }
+}
+
+interface IntendedPageProbe {
+  title: string;
+  text: string;
+}
+
+/**
+ * One navigation that reads the visible body text, used only when a target
+ * declares `expect.textIncludes`. Lighthouse reports the final URL and
+ * status natively, but not page text, so the content expectation is checked
+ * against this probe in the same browser with the same auth headers. A
+ * failed probe navigation is an audit error: without it the guard would
+ * silently pass.
+ */
+async function probeIntendedPage(
+  url: string,
+  chromePort: number,
+  extraHeaders: Record<string, string> | undefined,
+): Promise<IntendedPageProbe> {
+  const puppeteer = await loadPuppeteer();
+  const browser = await puppeteer.connect({ browserURL: `http://127.0.0.1:${chromePort}` });
+  try {
+    const page = await browser.newPage();
+    try {
+      if (extraHeaders) await page.setExtraHTTPHeaders?.(extraHeaders);
+      await page.goto(url, { waitUntil: 'load', timeout: WARMUP_TIMEOUT_MS });
+      const text = await page.evaluate(() => {
+        const globals = globalThis as unknown as {
+          document?: { body?: { innerText?: string } | null };
+        };
+        return (globals.document?.body?.innerText ?? '').slice(0, 20_000);
+      });
+      return { title: await page.title(), text };
+    } finally {
+      await page.close();
+    }
+  } finally {
+    browser.disconnect();
   }
 }
 
@@ -409,11 +460,25 @@ async function measureTarget(
   const warmup = options.warmup ?? 'navigate';
   const onProgress = options.onProgress ?? (() => undefined);
 
+  // The content expectation needs page text, which Lighthouse does not report.
+  // Probe once up front, in the same browser and with the same auth headers.
+  let intendedProbe: IntendedPageProbe | undefined;
+  if (options.expect?.textIncludes !== undefined) {
+    try {
+      intendedProbe = await probeIntendedPage(url, chromePort, extraHeaders);
+    } catch (error) {
+      throw new Error(
+        `Intended-page probe failed for ${url} (needed to check expect.textIncludes): ${errorMessage(error)}`,
+        { cause: error },
+      );
+    }
+  }
+
   if (warmup !== 'none') {
     const startedAt = Date.now();
     onProgress({ phase: 'warmup', url, status: 'start' });
     if (warmup === 'navigate') {
-      await warmUpNavigation(url, chromePort);
+      await warmUpNavigation(url, chromePort, extraHeaders);
     } else {
       // Legacy behaviour: pay for one discarded Lighthouse run.
       await measureOnce(url, chromePort, options, 'warm-up', lighthouse, skipAudits, extraHeaders);
@@ -451,7 +516,15 @@ async function measureTarget(
     });
   }
 
-  return pickMedianRun(results);
+  const medianResult = pickMedianRun(results);
+  if (intendedProbe && options.expect?.textIncludes !== undefined) {
+    return {
+      ...medianResult,
+      documentTitle: intendedProbe.title || undefined,
+      contentMatched: intendedProbe.text.includes(options.expect.textIncludes),
+    };
+  }
+  return medianResult;
 }
 
 /**

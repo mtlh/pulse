@@ -3,9 +3,9 @@ import { access, appendFile } from 'node:fs/promises';
 import { Command } from 'commander';
 import pc from 'picocolors';
 import type { DoctorCheck } from './doctor.js';
-import type { ApiReportInput, ReportInput } from './report.js';
+import type { ApiReportInput, ProbeReportInput, ReportInput } from './report.js';
 import type { AuditProgressEvent, AuditSession, AuditTargetSpec } from './runner.js';
-import type { ApiResult, AuditResult, Preset, PulseConfig, WarmupMode } from './types.js';
+import type { ApiResult, AuditResult, Preset, ProbeResult, PulseConfig, WarmupMode } from './types.js';
 import { DEFAULT_TIMEOUT_MS } from './util/defaults.js';
 import { errorMessage } from './util/errors.js';
 import { eventLoopDrains, flushStream } from './util/exit.js';
@@ -268,17 +268,21 @@ program
       },
     ) => {
       const { runApiAudit } = await import('./api.js');
+      const { runProbeAudit } = await import('./probe.js');
       const {
         apiBaselineKey,
         baselineKey,
         baselinePath,
         comparableApiBaseline,
         comparableBaseline,
+        comparableProbeBaseline,
         mergeBaseline,
+        probeBaselineKey,
         readBaseline,
         writeBaseline,
       } = await import('./baseline.js');
-      const { loadConfig, resolveApiTargets, resolveTargets, targetUrl } = await import('./config.js');
+      const { loadConfig, resolveApiTargets, resolveProbeTargets, resolveTargets, targetUrl } =
+        await import('./config.js');
       const { buildReport } = await import('./report.js');
       const { writeHtmlReport } = await import('./reporters/html.js');
       const { writeJsonReport } = await import('./reporters/json.js');
@@ -318,11 +322,13 @@ program
 
       const pages = resolveTargets(config);
       const apiTargets = resolveApiTargets(config);
+      const probeTargets = resolveProbeTargets(config);
       // An explicit CLI override is a global decision: it should win over a
       // page-level preset/runs entry too.
       if (runs !== undefined) {
         for (const page of pages) page.runs = runs;
         for (const target of apiTargets) target.runs = runs;
+        for (const target of probeTargets) target.runs = runs;
       }
       if (preset !== undefined) for (const page of pages) page.preset = preset;
 
@@ -351,6 +357,7 @@ program
 
       const inputs: ReportInput[] = [];
       const apiInputs: ApiReportInput[] = [];
+      const probeInputs: ProbeReportInput[] = [];
       const errors: { url: string; message: string }[] = [];
 
       if (useFast) {
@@ -386,6 +393,7 @@ program
           retries: page.retries,
           timeoutMs: page.timeoutMs,
           auth: page.auth,
+          expect: page.expect,
           warmup: page.warmup,
         };
 
@@ -402,6 +410,7 @@ program
                 chromePort: session.port,
                 auth: page.auth,
                 timeoutMs: page.timeoutMs ?? config.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+                expectTextIncludes: page.expect?.textIncludes,
               });
               const decision = decideFastPath({
                 measurement: precheck.measurement,
@@ -546,7 +555,39 @@ program
         }
       }
 
-      const report = buildReport(inputs, apiInputs);
+      for (const target of probeTargets) {
+        const label = `probe ${target.name}`;
+        progress(
+          `auditing probe ${target.name}${target.url ? ` (${target.url})` : ''} (${target.runs} run${
+            target.runs === 1 ? '' : 's'
+          })…`,
+        );
+
+        try {
+          const result = await runProbeAudit(target);
+          const raw = baseline.probeResults?.[probeBaselineKey(target.name)];
+          const comparable = comparableProbeBaseline(raw, result);
+          if (raw && !comparable) {
+            warn(
+              `Ignoring probe baseline for ${label}: the measured run count changed (${raw.runs} -> ${result.runs}).`,
+            );
+          }
+
+          probeInputs.push({
+            result,
+            baseline: comparable,
+            budgets: target.budgets,
+            strict: config.strict,
+          });
+        } catch (error) {
+          errors.push({
+            url: label,
+            message: errorMessage(error),
+          });
+        }
+      }
+
+      const report = buildReport(inputs, apiInputs, probeInputs);
       const jsonPath = await writeJsonReport(report, config.report.outDir);
       const htmlPath = await writeHtmlReport(report, config.report.outDir);
 
@@ -572,6 +613,7 @@ program
               baseline,
               inputs.map((input) => input.result),
               apiInputs.map((input) => input.result),
+              probeInputs.map((input) => input.result),
             ),
           );
           writeInfo(`${pc.dim('baseline')} ${baselineFile}`);
@@ -645,8 +687,9 @@ baselineCommand
     // Persisted entries may predate fields added by a later schema version.
     const entries: [string, Partial<AuditResult>][] = Object.entries(file.results);
     const apiEntries: [string, Partial<ApiResult>][] = Object.entries(file.apiResults ?? {});
+    const probeEntries: [string, Partial<ProbeResult>][] = Object.entries(file.probeResults ?? {});
 
-    if (entries.length === 0 && apiEntries.length === 0) {
+    if (entries.length === 0 && apiEntries.length === 0 && probeEntries.length === 0) {
       console.log(`No baseline results in ${options.baseline}.`);
       console.log('Run "pulse audit --update-baseline" to establish one.');
       return;
@@ -679,6 +722,17 @@ baselineCommand
       console.log(`  ${padRight('bytes', 12)}${bytes}`);
       console.log('');
     }
+
+    for (const [key, result] of probeEntries) {
+      const revealed =
+        typeof result.metrics?.revealed === 'number' ? formatValue(result.metrics.revealed, 'ms') : '—';
+      console.log(pc.bold(result.name ?? key));
+      console.log(`  ${padRight('type', 12)}probe`);
+      console.log(`  ${padRight('capturedAt', 12)}${result.capturedAt ?? '—'}`);
+      console.log(`  ${padRight('runs', 12)}${result.runs ?? '—'}`);
+      console.log(`  ${padRight('revealed', 12)}${revealed}`);
+      console.log('');
+    }
   });
 
 baselineCommand
@@ -688,9 +742,17 @@ baselineCommand
   .option('--baseline <path>', 'baseline file (defaults to the config report outDir)')
   .option('--dry-run', 'show what would be removed without writing')
   .action(async (options: { config: string; baseline?: string; dryRun?: boolean }) => {
-    const { apiBaselineKey, baselineKey, baselinePath, pruneBaseline, readBaseline, writeBaseline } =
-      await import('./baseline.js');
-    const { loadConfig, resolveApiTargets, resolveTargets, targetUrl } = await import('./config.js');
+    const {
+      apiBaselineKey,
+      baselineKey,
+      baselinePath,
+      probeBaselineKey,
+      pruneBaseline,
+      readBaseline,
+      writeBaseline,
+    } = await import('./baseline.js');
+    const { loadConfig, resolveApiTargets, resolveProbeTargets, resolveTargets, targetUrl } =
+      await import('./config.js');
 
     // Load the config first: a broken config must never authorise a prune.
     const config = await loadConfig(options.config);
@@ -701,9 +763,11 @@ baselineCommand
     const keepApi = new Set(
       resolveApiTargets(config).map((target) => apiBaselineKey(target.method, target.url)),
     );
+    const keepProbe = new Set(resolveProbeTargets(config).map((target) => probeBaselineKey(target.name)));
     const removed = [
       ...Object.keys(baseline.results).filter((key) => !keep.has(key)),
       ...Object.keys(baseline.apiResults ?? {}).filter((key) => !keepApi.has(key)),
+      ...Object.keys(baseline.probeResults ?? {}).filter((key) => !keepProbe.has(key)),
     ];
 
     if (removed.length === 0) {
@@ -712,7 +776,7 @@ baselineCommand
     }
 
     if (!options.dryRun) {
-      await writeBaseline(file, pruneBaseline(baseline, keep, keepApi));
+      await writeBaseline(file, pruneBaseline(baseline, keep, keepApi, keepProbe));
     }
 
     console.log(

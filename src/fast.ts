@@ -24,8 +24,13 @@ import { sameOrigin, sumRequestBytes } from './util/requests.js';
 
 export interface FastMeasurement {
   url: string;
+  /** URL after redirects, as the browser reported it. */
+  finalUrl?: string;
   /** Main-document HTTP status; 0 when the navigation produced no response. */
   status: number;
+  /** Whether the expected body-text substring was found, when one was set. */
+  contentMatched?: boolean;
+  documentTitle?: string;
   metrics: AuditMetrics;
   requests: RequestSummary[];
   violations: A11yViolation[];
@@ -211,6 +216,10 @@ export function fastAuditResult(
 
   return {
     url: measurement.url,
+    ...(measurement.finalUrl ? { finalUrl: measurement.finalUrl } : {}),
+    ...(measurement.status > 0 ? { mainDocumentStatus: measurement.status } : {}),
+    ...(measurement.contentMatched !== undefined ? { contentMatched: measurement.contentMatched } : {}),
+    ...(measurement.documentTitle ? { documentTitle: measurement.documentTitle } : {}),
     preset: config.preset,
     // The configured run count keeps the baseline comparable; the fast method is
     // a single snapshot and is marked on the report entry.
@@ -340,6 +349,8 @@ interface Cdpsession {
 
 interface FastPage {
   setExtraHTTPHeaders(headers: Record<string, string>): Promise<void>;
+  url(): string;
+  title(): Promise<string>;
   goto(url: string, options: { waitUntil: 'load'; timeout: number }): Promise<{ status(): number } | null>;
   waitForNetworkIdle?(options: { idleTime: number; timeout: number }): Promise<void>;
   evaluate(expression: string): Promise<unknown>;
@@ -380,6 +391,8 @@ export interface FastPrecheckOptions {
   chromePort: number;
   auth?: AuthConfig;
   timeoutMs: number;
+  /** When set, the body text is checked for this substring. */
+  expectTextIncludes?: string;
 }
 
 export interface FastPrecheckResult {
@@ -494,10 +507,26 @@ export async function measureFast(options: FastPrecheckOptions): Promise<FastPre
       metrics.thirdPartyRequests = thirdParty.length;
       metrics.violations = countViolationNodes({ violations });
 
+      let contentMatched: boolean | undefined;
+      let documentTitle: string | undefined;
+      if (options.expectTextIncludes !== undefined) {
+        const text = await page.evaluate(() => {
+          const globals = globalThis as unknown as {
+            document?: { body?: { innerText?: string } | null };
+          };
+          return (globals.document?.body?.innerText ?? '').slice(0, 20_000);
+        });
+        contentMatched = text.includes(options.expectTextIncludes);
+        documentTitle = await page.title();
+      }
+
       return {
         measurement: {
           url: options.url,
+          finalUrl: page.url(),
           status: response?.status() ?? 0,
+          contentMatched,
+          documentTitle,
           metrics,
           requests,
           violations,

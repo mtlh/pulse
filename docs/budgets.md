@@ -81,8 +81,9 @@ baselines without one overwriting the other.
 
 ## Authenticated pages
 
-A page target can carry an `auth` block. Bearer tokens and Basic credentials are resolved from
-the environment at run time and applied to every request in the Lighthouse run:
+A page target can carry an `auth` block. Bearer tokens, Basic credentials and cookies are
+resolved from the environment at run time and applied to every request in the Lighthouse
+run (API targets resolve the same block into their fetch headers):
 
 ```json
 {
@@ -94,10 +95,21 @@ the environment at run time and applied to every request in the Lighthouse run:
     {
       "url": "https://staging.example.com/admin",
       "auth": { "type": "basic", "username": "${PULSE_USER}", "password": "${PULSE_PASS}" }
+    },
+    {
+      "url": "https://staging.example.com/app",
+      "auth": { "type": "cookie", "cookies": [{ "name": "session", "value": "${PULSE_SESSION}" }] }
     }
   ]
 }
 ```
+
+Cookie auth accepts a raw `Cookie` header value (`{ "type": "cookie", "header": "..." }`)
+or a `cookies` list of `{ name, value }` pairs, joined as `name=value; …`. It is the right
+shape for signed-in surfaces that authenticate with a cookie (a session cookie, or a
+demo-mode cookie minted for testing). Prefer a demo/test session scoped to staging over a
+real user's session cookie, and rotate it like any other credential: it is sent on every
+request in the run.
 
 A missing or empty environment variable fails before Chrome launches, and the secret is never
 written to the report or baseline. Only `PULSE_*` names are expanded by default; to use an
@@ -154,6 +166,71 @@ run count changes.
 
 HTTP status is always reported. By default 2xx–3xx passes; anything else warns. Set
 `expectStatus` to one code or a list of codes to make a mismatch fail instead.
+
+## Intended-page guard (`expect`)
+
+Authentication makes a wrong-page audit worse, not better: if the cookie is missing or
+expired, a gated route redirects to sign-in, and the login page can pass every budget.
+`expect` on a page target fails loudly in that case:
+
+```json
+{
+  "url": "https://app.example.com/dashboard",
+  "auth": { "type": "cookie", "cookies": [{ "name": "session", "value": "${PULSE_SESSION}" }] },
+  "expect": {
+    "finalPath": "/dashboard",
+    "notFinalPath": "/login",
+    "textIncludes": "Signed-in workspace",
+    "status": 200
+  }
+}
+```
+
+| Key            | Checked against                                    |
+| -------------- | -------------------------------------------------- |
+| `finalUrl`     | Exact URL after redirects (Lighthouse-reported)    |
+| `finalPath`    | Exact pathname after redirects                     |
+| `notFinalPath` | Must not be the final pathname                     |
+| `textIncludes` | Substring of the visible body text (pre-run probe) |
+| `status`       | Main-document HTTP status (code or list)           |
+
+Any mismatch produces a failing `intendedPage` check naming what was actually audited.
+A `textIncludes` expectation that could not be checked (no probe result) also fails —
+the guard never silently passes. Set at least one expectation per `expect` block.
+
+## Probes (Electron shells and other external commands)
+
+A `probe` target launches an external command `runs` times and budgets the milestone
+timings it writes to a trace file. Electron is the motivating case — spawn, window
+visible, view loading, DOM ready, revealed, load complete — but the contract is generic:
+command + environment + trace format + mark mapping. See the README's
+[Signed-in apps and Electron](../README.md#signed-in-apps-and-electron) section for the
+shape, and `docs/examples/olantis.pulse.json` for a complete worked config.
+
+| Key               | Measures                                 | Default severity |
+| ----------------- | ---------------------------------------- | ---------------- |
+| `windowVisible`   | Spawn → window visible, ms               | warn             |
+| `viewLoading`     | Spawn → embedded view starts loading, ms | warn             |
+| `domReady`        | Spawn → view DOM ready, ms               | warn             |
+| `revealed`        | Spawn → app content revealed, ms         | error            |
+| `loadComplete`    | Spawn → load complete, ms                | warn             |
+| `loadingToReveal` | View loading → revealed, ms (derived)    | warn             |
+
+`probeBudgets` supplies defaults that each target deep-merges over (regression-only
+warnings for `revealed`/`loadComplete`/`loadingToReveal` by default). Probe baselines are
+keyed `probe::<name>` and are ignored when the run count changes. Metrics are medians of
+the values present across runs; samples and spreads are reported like page runs.
+
+**Missing data fails.** If a probe produces no mapped milestones, the `probeData` check
+fails with a diagnosis instead of passing on zeros — including the Electron
+single-instance case (only startup marks seen ⇒ a running installed instance holds the
+lock and launches quit immediately). A budgeted metric that was never measured fails as
+`no data`.
+
+**No web-vs-Electron subtraction.** Lighthouse timings are simulated under throttling;
+Electron milestones are real launch wall-clock. Their difference is not a meaningful
+"shell overhead". Budget each side for the same URL and use `loadingToReveal` /
+`viewLoading` inside the launch to isolate shell cost.
 
 ## Why both `max` and `regression`
 
