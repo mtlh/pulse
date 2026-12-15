@@ -24,7 +24,7 @@ config → runner / api → extract / fast → compare → report → reporters
 
 Everything else derives from the registry:
 
-- `config.ts` builds the page and API budget schemas from it.
+- `config-schema.ts` builds the page and API budget schemas from it (lazily; see `config.ts`).
 - `compare.ts` iterates it to produce checks.
 - `util/variance.ts` derives `AUDIT_METRIC_KEYS`.
 - `fast.ts` derives `FAST_SIZE_METRICS` and `FAST_TIMING_METRICS`.
@@ -83,7 +83,9 @@ No reporter reads `BudgetRule` directly, recomputes a delta, or counts statuses 
 
 ## 5. Pipeline boundaries
 
-- `config.ts` validates and resolves; it owns defaults and merges. `page`/`api`/`probe`
+- `config.ts` validates and resolves; it owns defaults and merges, and builds the zod
+  schema from `config-schema.ts` lazily so a library import never pays for zod.
+  `page`/`api`/`probe`
   actions resolve into the existing target lists; `ui`/`command` actions resolve via
   `resolveActions`.
 - `runner.ts` / `api.ts` / `probe.ts` / `actions.ts` measure; they return `AuditResult` /

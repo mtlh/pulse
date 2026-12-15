@@ -14,10 +14,10 @@
       "timeoutMs": 180000,
       "budgets": {
         "duration": { "max": "90s", "regression": 25, "label": "CLI bench total" },
-        "versionMs": { "max": "600ms", "regression": 25, "label": "--version" },
+        "versionMs": { "max": "400ms", "regression": 25, "label": "--version" },
         "helpMs": { "max": "600ms", "regression": 25, "label": "--help" },
-        "doctorMs": { "max": "2s", "regression": 25, "label": "doctor" },
-        "importMs": { "max": "1.5s", "regression": 25, "label": "Library import" },
+        "doctorMs": { "max": "1.5s", "regression": 25, "label": "doctor" },
+        "importMs": { "max": "750ms", "regression": 25, "label": "Library import" },
         "distBytes": { "max": "30mb", "regression": 10, "format": "bytes", "label": "dist size" }
       }
     }
