@@ -1,7 +1,6 @@
 import { accessSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { Launcher } from 'chrome-launcher';
 
 export interface ChromeLookupOptions {
   platform?: NodeJS.Platform;
@@ -166,6 +165,45 @@ export function chromeLaunchFlags(sandbox: Pick<ChromeSandbox, 'noSandbox'>): st
 }
 
 /**
+ * Standard Chrome install locations per platform, in preference order.
+ *
+ * This replaces `chrome-launcher`'s `getInstallations()` here: importing
+ * chrome-launcher at module load made every library import and `doctor` run
+ * pay for a package that is only needed to *launch* a browser (the runner
+ * loads it lazily). The Windows list mirrors chrome-launcher's exactly
+ * (env prefixes × Chrome/Chrome SxS suffixes); macOS covers the standard
+ * `/Applications` and `~/Applications` bundles, and on Linux the
+ * `linuxChromeCandidates()` fallback in `findChromeBinary` covers the usual
+ * `/usr/bin`, snap and Flatpak locations. `CHROME_PATH` still wins over all
+ * of it, and tests can still inject `installations`.
+ */
+function defaultInstallations(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): string[] {
+  if (platform === 'win32') {
+    const prefixes = [env.LOCALAPPDATA, env.PROGRAMFILES, env['PROGRAMFILES(X86)']].filter(
+      (prefix): prefix is string => Boolean(prefix),
+    );
+    return prefixes.flatMap((prefix) =>
+      [`Google\\Chrome SxS\\Application\\chrome.exe`, `Google\\Chrome\\Application\\chrome.exe`].map(
+        (suffix) => join(prefix, suffix),
+      ),
+    );
+  }
+
+  if (platform === 'darwin') {
+    const canary = '/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary';
+    const chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+    const homeCanary = join(
+      homedir(),
+      'Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary',
+    );
+    const homeChrome = join(homedir(), 'Applications/Google Chrome.app/Contents/MacOS/Google Chrome');
+    return [canary, chrome, homeCanary, homeChrome];
+  }
+
+  return [];
+}
+
+/**
  * Finds the Chrome binary Pulse should launch. `CHROME_PATH` wins, then the
  * platform's installed browsers, then WSL/Linux fallbacks such as snap and
  * Flatpak. The returned detail is safe to print in `pulse doctor`.
@@ -203,7 +241,7 @@ export function findChromeBinary(options: ChromeLookupOptions = {}): ChromeLooku
 
   let installations: string[];
   try {
-    installations = options.installations ? options.installations() : Launcher.getInstallations();
+    installations = options.installations ? options.installations() : defaultInstallations(platform, env);
   } catch {
     installations = [];
   }

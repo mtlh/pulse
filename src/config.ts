@@ -1,11 +1,12 @@
-import { z } from 'zod';
+import { createRequire } from 'node:module';
 import {
-  AUDIT_METRICS,
-  API_METRICS,
-  PROBE_METRICS,
-  type BudgetMetricKey,
-  type UnitParser,
-} from './metrics.js';
+  buildConfigSchema,
+  defaultActionBudgets,
+  defaultApiBudgets,
+  defaultProbeBudgets,
+  type ZodModule,
+} from './config-schema.js';
+import { AUDIT_METRICS, API_METRICS, PROBE_METRICS } from './metrics.js';
 import type {
   A11yBudget,
   ActionBudgetSet,
@@ -15,8 +16,6 @@ import type {
   AuditResult,
   BudgetRule,
   BudgetSet,
-  ConfigAction,
-  HttpMethod,
   PageAction,
   PageTarget,
   ProbeAction,
@@ -31,438 +30,68 @@ import type {
 import { DEFAULT_CONCURRENCY, DEFAULT_TIMEOUT_MS } from './util/defaults.js';
 import { errorMessage, isEnoent } from './util/errors.js';
 import { readJsonFile, writeJsonFile } from './util/files.js';
-import { parseBytes, parseCount, parseDuration, parsePercent } from './util/units.js';
 
-type MetricKey = BudgetMetricKey;
+const METRIC_KEYS = AUDIT_METRICS.map((metric) => metric.key);
 
-const METRIC_KEYS: MetricKey[] = AUDIT_METRICS.map((metric) => metric.key);
+type ConfigSchema = ReturnType<typeof buildConfigSchema>;
 
-function metricBudgetSchema(parseMax: UnitParser) {
-  return z
-    .object({
-      max: z.preprocess(parseMax, z.number().nonnegative()).optional(),
-      regression: z.preprocess(parsePercent, z.number().nonnegative().max(100)).optional(),
-      severity: z.enum(['error', 'warn']).optional(),
-    })
-    .strict()
-    .refine((rule) => rule.max !== undefined || rule.regression !== undefined, {
-      error: 'A budget rule must set max or regression.',
-    });
+let cachedConfigSchema: ConfigSchema | undefined;
+let pendingConfigSchema: Promise<ConfigSchema> | undefined;
+
+/**
+ * Loads zod synchronously, for the synchronous `configSchema` export. Only
+ * the first touch pays; Node caches the module afterwards. `loadConfig`
+ * prefers the async loader below so CLI paths never block on it.
+ */
+function loadConfigSchemaSync(): ConfigSchema {
+  if (!cachedConfigSchema) {
+    const zodModule: ZodModule = createRequire(import.meta.url)('zod') as ZodModule;
+    cachedConfigSchema = buildConfigSchema(zodModule);
+  }
+  return cachedConfigSchema;
 }
 
-const countSchema = z.preprocess(parseCount, z.number().int().nonnegative());
-
-const impactBudgetSchema = z
-  .object({
-    critical: countSchema.optional(),
-    serious: countSchema.optional(),
-    moderate: countSchema.optional(),
-    minor: countSchema.optional(),
-  })
-  .strict();
-
-const a11yBudgetSchema = z
-  .object({
-    severity: z.enum(['error', 'warn']).optional(),
-    maxViolations: countSchema.optional(),
-    maxNew: countSchema.optional(),
-    maxNewByImpact: impactBudgetSchema.optional(),
-    ignoreRules: z.array(z.string()).optional(),
-  })
-  .strict()
-  .refine(
-    (rule) =>
-      rule.maxViolations !== undefined ||
-      rule.maxNew !== undefined ||
-      (rule.maxNewByImpact !== undefined && Object.keys(rule.maxNewByImpact).length > 0),
-    {
-      error: 'An accessibility budget must set maxViolations, maxNew or maxNewByImpact.',
-    },
-  );
-
-function metricBudgetShape(metrics: readonly { key: string; parse: UnitParser }[]): z.ZodRawShape {
-  return Object.fromEntries(
-    metrics.map((metric) => [metric.key, metricBudgetSchema(metric.parse).optional()]),
-  );
+function loadConfigSchema(): Promise<ConfigSchema> {
+  if (cachedConfigSchema) return Promise.resolve(cachedConfigSchema);
+  pendingConfigSchema ??= import('zod').then((zodModule) => {
+    cachedConfigSchema = buildConfigSchema(zodModule);
+    return cachedConfigSchema;
+  });
+  return pendingConfigSchema;
 }
 
-const budgetsSchema = z
-  .object({
-    ...metricBudgetShape(AUDIT_METRICS),
-    a11y: a11yBudgetSchema.optional(),
-  })
-  .strict() as unknown as z.ZodType<BudgetSet>;
-
-const auditUrlSchema = z.url().refine((value) => /^https?:\/\//i.test(value), {
-  error: 'URL must start with http:// or https://',
+/**
+ * The config schema, built on first use instead of at import time.
+ *
+ * Importing zod costs ~140 ms, which made every `import '@mtlh/pulse-audit'`
+ * pay for config validation most callers never run. The proxy forwards every
+ * access to the real schema once it exists (building it synchronously via
+ * `require('zod')`), so `configSchema.parse(...)`, `instanceof` checks and
+ * property reads behave exactly as they did on the eager schema.
+ */
+export const configSchema: ConfigSchema = new Proxy(Object.create(null) as ConfigSchema, {
+  get(_target, property) {
+    const schema = loadConfigSchemaSync();
+    const value: unknown = Reflect.get(schema, property, schema);
+    return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(schema) : value;
+  },
+  set(_target, property, value) {
+    const schema = loadConfigSchemaSync();
+    return Reflect.set(schema, property, value, schema);
+  },
+  has(_target, property) {
+    return Reflect.has(loadConfigSchemaSync(), property);
+  },
+  ownKeys() {
+    return Reflect.ownKeys(loadConfigSchemaSync());
+  },
+  getOwnPropertyDescriptor(_target, property) {
+    return Reflect.getOwnPropertyDescriptor(loadConfigSchemaSync(), property);
+  },
+  getPrototypeOf() {
+    return Reflect.getPrototypeOf(loadConfigSchemaSync());
+  },
 });
-
-const authSchema = z.discriminatedUnion('type', [
-  z
-    .object({
-      type: z.literal('bearer'),
-      token: z.string().min(1),
-    })
-    .strict(),
-  z
-    .object({
-      type: z.literal('basic'),
-      username: z.string().min(1),
-      password: z.string().min(1),
-    })
-    .strict(),
-  z
-    .object({
-      type: z.literal('cookie'),
-      header: z.string().min(1).optional(),
-      cookies: z
-        .array(
-          z
-            .object({
-              name: z.string().min(1),
-              value: z.string().min(1),
-            })
-            .strict(),
-        )
-        .min(1)
-        .optional(),
-    })
-    .strict()
-    .refine((auth) => auth.header !== undefined || (auth.cookies !== undefined && auth.cookies.length > 0), {
-      error: 'Cookie auth must set header or a non-empty cookies list.',
-    }),
-]);
-
-const apiBudgetsSchema = z
-  .object(metricBudgetShape(API_METRICS))
-  .strict() as unknown as z.ZodType<ApiBudgetSet>;
-
-const probeBudgetsSchema = z
-  .object(metricBudgetShape(PROBE_METRICS))
-  .strict() as unknown as z.ZodType<ProbeBudgetSet>;
-
-function defaultProbeBudgets(): ProbeBudgetSet {
-  return {
-    revealed: { regression: 20, severity: 'warn' },
-    loadComplete: { regression: 20, severity: 'warn' },
-    loadingToReveal: { regression: 20, severity: 'warn' },
-  };
-}
-
-// API latency is environment-specific, so the defaults only gate regressions
-// and stay warnings until a team opts into absolute maxima.
-function defaultApiBudgets(): ApiBudgetSet {
-  return {
-    ttfb: { regression: 20, severity: 'warn' },
-    duration: { regression: 20, severity: 'warn' },
-  };
-}
-
-// Generic action metrics are mostly durations, but a consumer may budget a
-// byte-sized metric (`format: "bytes"`); accept either unit spelling.
-function parseActionMax(value: unknown): unknown {
-  const duration = parseDuration(value);
-  return duration === value ? parseBytes(value) : duration;
-}
-
-const actionBudgetRuleSchema = z
-  .object({
-    max: z.preprocess(parseActionMax, z.number().nonnegative()).optional(),
-    regression: z.preprocess(parsePercent, z.number().nonnegative().max(100)).optional(),
-    severity: z.enum(['error', 'warn']).optional(),
-    label: z.string().min(1).optional(),
-    format: z.enum(['ms', 'score', 'bytes', 'count']).optional(),
-  })
-  .strict()
-  .refine((rule) => rule.max !== undefined || rule.regression !== undefined, {
-    error: 'A budget rule must set max or regression.',
-  });
-
-const actionBudgetsSchema = z.record(
-  z.string().min(1),
-  actionBudgetRuleSchema,
-) as unknown as z.ZodType<ActionBudgetSet>;
-
-function defaultActionBudgets(): ActionBudgetSet {
-  return {
-    duration: { regression: 20, severity: 'warn' },
-  };
-}
-
-const HTTP_METHODS = [
-  'GET',
-  'HEAD',
-  'POST',
-  'PUT',
-  'PATCH',
-  'DELETE',
-  'OPTIONS',
-] as const satisfies readonly HttpMethod[];
-
-const statusCodeSchema = z.number().int().min(100).max(599);
-
-const pageExpectationSchema = z
-  .object({
-    finalUrl: auditUrlSchema.optional(),
-    finalPath: z.string().startsWith('/').optional(),
-    notFinalPath: z.string().startsWith('/').optional(),
-    textIncludes: z.string().min(1).optional(),
-    status: z.union([statusCodeSchema, z.array(statusCodeSchema).min(1)]).optional(),
-  })
-  .strict()
-  .refine(
-    (expect) =>
-      expect.finalUrl !== undefined ||
-      expect.finalPath !== undefined ||
-      expect.notFinalPath !== undefined ||
-      expect.textIncludes !== undefined ||
-      expect.status !== undefined,
-    { error: 'An expect block must set at least one expectation.' },
-  );
-
-const probeTraceSchema = z
-  .object({
-    format: z.enum(['jsonl', 'json']).optional(),
-    prefix: z.string().optional(),
-    eventField: z.string().min(1).optional(),
-    marks: z
-      .object({
-        windowVisible: z.string().min(1).optional(),
-        viewLoading: z.string().min(1).optional(),
-        domReady: z.string().min(1).optional(),
-        revealed: z.string().min(1).optional(),
-        loadComplete: z.string().min(1).optional(),
-        loadingToReveal: z.string().min(1).optional(),
-      })
-      .strict()
-      .optional(),
-  })
-  .strict();
-
-const probeTargetSchema = z
-  .object({
-    name: z.string().min(1).optional(),
-    url: auditUrlSchema.optional(),
-    command: z.string().min(1),
-    args: z.array(z.string()).optional(),
-    env: z.record(z.string(), z.string()).optional(),
-    cwd: z.string().min(1).optional(),
-    runs: z.number().int().min(1).max(20).optional(),
-    timeoutMs: z.number().int().positive().optional(),
-    freshProfile: z.boolean().optional(),
-    trace: probeTraceSchema.optional(),
-    waitForMarks: z.array(z.string().min(1)).min(1).optional(),
-    budgets: probeBudgetsSchema.optional(),
-  })
-  .strict();
-
-const apiTargetSchema = z
-  .object({
-    url: auditUrlSchema,
-    method: z.enum(HTTP_METHODS).optional(),
-    headers: z.record(z.string(), z.string()).optional(),
-    body: z.string().optional(),
-    auth: authSchema.optional(),
-    runs: z.number().int().min(1).max(10).optional(),
-    timeoutMs: z.number().int().positive().optional(),
-    expectStatus: z.union([statusCodeSchema, z.array(statusCodeSchema).min(1)]).optional(),
-    budgets: apiBudgetsSchema.optional(),
-  })
-  .strict()
-  .refine(
-    (target) => {
-      const method = target.method ?? 'GET';
-      return target.body === undefined || (method !== 'GET' && method !== 'HEAD');
-    },
-    { error: 'GET and HEAD API targets cannot set a request body.', path: ['body'] },
-  );
-
-const pageTargetSchema = z
-  .object({
-    url: auditUrlSchema,
-    preset: z.enum(['mobile', 'desktop']).optional(),
-    runs: z.number().int().min(1).max(10).optional(),
-    auth: authSchema.optional(),
-    budgets: budgetsSchema.optional(),
-    expect: pageExpectationSchema.optional(),
-  })
-  .strict();
-
-const actionNameSchema = z
-  .string()
-  .min(1)
-  .regex(
-    /^[A-Za-z0-9][A-Za-z0-9-_]*$/,
-    'Action names must start alphanumeric and contain only letters, digits, "-" or "_".',
-  );
-
-const actionRunsSchema = z.number().int().min(1).max(20).optional();
-const actionTimeoutSchema = z.number().int().positive().optional();
-const metricNameSchema = z.string().min(1).optional();
-
-const uiStepSchema = z.discriminatedUnion('action', [
-  z
-    .object({
-      action: z.literal('navigate'),
-      url: auditUrlSchema.optional(),
-      waitUntil: z.enum(['load', 'domcontentloaded', 'networkidle0']).optional(),
-      metric: metricNameSchema,
-    })
-    .strict(),
-  z.object({ action: z.literal('click'), selector: z.string().min(1), metric: metricNameSchema }).strict(),
-  z
-    .object({
-      action: z.literal('fill'),
-      selector: z.string().min(1),
-      value: z.string(),
-      metric: metricNameSchema,
-    })
-    .strict(),
-  z.object({ action: z.literal('press'), key: z.string().min(1), metric: metricNameSchema }).strict(),
-  z
-    .object({
-      action: z.literal('waitFor'),
-      selector: z.string().min(1),
-      timeoutMs: actionTimeoutSchema,
-      metric: metricNameSchema,
-    })
-    .strict(),
-  z
-    .object({
-      action: z.literal('waitForText'),
-      text: z.string().min(1),
-      timeoutMs: actionTimeoutSchema,
-      metric: metricNameSchema,
-    })
-    .strict(),
-  z
-    .object({
-      action: z.literal('waitForUrl'),
-      includes: z.string().min(1),
-      timeoutMs: actionTimeoutSchema,
-      metric: metricNameSchema,
-    })
-    .strict(),
-  z
-    .object({
-      action: z.literal('scroll'),
-      selector: z.string().min(1).optional(),
-      y: z.number().int().nonnegative().optional(),
-      metric: metricNameSchema,
-    })
-    .strict()
-    .refine((step) => step.selector !== undefined || step.y !== undefined, {
-      error: 'A scroll step must set selector or y.',
-    }),
-  z
-    .object({ action: z.literal('wait'), ms: z.number().int().nonnegative(), metric: metricNameSchema })
-    .strict(),
-]);
-
-const pageActionSchema = z
-  .object({
-    ...pageTargetSchema.shape,
-    name: actionNameSchema,
-    label: z.string().min(1).optional(),
-    kind: z.literal('page'),
-    timeoutMs: actionTimeoutSchema,
-  })
-  .strict();
-
-const apiActionSchema = z
-  .object({
-    ...apiTargetSchema.shape,
-    name: actionNameSchema,
-    label: z.string().min(1).optional(),
-    kind: z.literal('api'),
-  })
-  .strict();
-
-const probeActionSchema = z
-  .object({
-    ...probeTargetSchema.shape,
-    name: actionNameSchema,
-    label: z.string().min(1).optional(),
-    kind: z.literal('probe'),
-  })
-  .strict();
-
-const uiActionSchema = z
-  .object({
-    name: actionNameSchema,
-    label: z.string().min(1).optional(),
-    kind: z.literal('ui'),
-    url: auditUrlSchema,
-    preset: z.enum(['mobile', 'desktop']).optional(),
-    auth: authSchema.optional(),
-    expect: pageExpectationSchema.optional(),
-    steps: z.array(uiStepSchema).min(1),
-    runs: z.number().int().min(1).max(10).optional(),
-    timeoutMs: actionTimeoutSchema,
-    budgets: actionBudgetsSchema.optional(),
-  })
-  .strict();
-
-const commandActionSchema = z
-  .object({
-    name: actionNameSchema,
-    label: z.string().min(1).optional(),
-    kind: z.literal('command'),
-    command: z.string().min(1),
-    args: z.array(z.string()).optional(),
-    env: z.record(z.string(), z.string()).optional(),
-    cwd: z.string().min(1).optional(),
-    runs: actionRunsSchema,
-    timeoutMs: actionTimeoutSchema,
-    budgets: actionBudgetsSchema.optional(),
-  })
-  .strict();
-
-const configActionSchema = z.discriminatedUnion('kind', [
-  pageActionSchema,
-  apiActionSchema,
-  probeActionSchema,
-  uiActionSchema,
-  commandActionSchema,
-]) as unknown as z.ZodType<ConfigAction>;
-
-export const configSchema = z
-  .object({
-    preset: z.enum(['mobile', 'desktop']).default('mobile'),
-    runs: z.number().int().min(1).max(10).default(3),
-    strict: z.boolean().default(false),
-    retries: z.number().int().nonnegative().max(10).default(1),
-    timeoutMs: z.number().int().positive().default(DEFAULT_TIMEOUT_MS),
-    warmup: z.enum(['full', 'navigate', 'none']).default('navigate'),
-    concurrency: z.number().int().min(1).max(8).default(DEFAULT_CONCURRENCY),
-    urls: z.array(z.union([auditUrlSchema, pageTargetSchema])).default([]),
-    budgets: budgetsSchema.default({}),
-    probe: z.array(probeTargetSchema).default([]),
-    probeBudgets: probeBudgetsSchema.default(defaultProbeBudgets),
-    api: z.array(apiTargetSchema).default([]),
-    apiBudgets: apiBudgetsSchema.default(defaultApiBudgets),
-    actions: z.array(configActionSchema).default([]),
-    actionBudgets: actionBudgetsSchema.default(defaultActionBudgets),
-    report: z
-      .object({
-        outDir: z.string().min(1).default('.pulse'),
-      })
-      .strict()
-      .prefault({}),
-  })
-  .strict()
-  .refine(
-    (config) =>
-      config.urls.length > 0 || config.api.length > 0 || config.probe.length > 0 || config.actions.length > 0,
-    {
-      error: 'Set at least one page URL, API endpoint, probe target or action.',
-      path: ['urls'],
-    },
-  )
-  .refine((config) => new Set(config.actions.map((action) => action.name)).size === config.actions.length, {
-    error: 'Action names must be unique.',
-    path: ['actions'],
-  });
 
 export class PulseConfigError extends Error {
   constructor(
@@ -485,7 +114,7 @@ export async function loadConfig(path = '.pulse.json'): Promise<PulseConfig> {
     throw new PulseConfigError(`Could not read ${path}: ${errorMessage(error)}`, path);
   }
 
-  const parsed = configSchema.safeParse(raw);
+  const parsed = (await loadConfigSchema()).safeParse(raw);
   if (!parsed.success) {
     const issues = parsed.error.issues
       .map((issue) => `  - ${issue.path.join('.') || '(root)'}: ${issue.message}`)
