@@ -10,6 +10,9 @@ import {
   FAST_TIMING_METRICS,
   findApiMetric,
   findAuditMetric,
+  findProbeMetric,
+  PROBE_METRICS,
+  probeMetrics,
 } from '../src/metrics.js';
 
 const BUDGET_KEYS = Object.keys(defaultConfig(['https://example.com/']).budgets)
@@ -53,6 +56,18 @@ describe('metric registry', () => {
     expect(budgetRuleConfigured({ severity: 'warn' })).toBe(false);
     expect(budgetRuleConfigured({ max: 0 })).toBe(true);
     expect(budgetRuleConfigured({ regression: 0 })).toBe(true);
+  });
+
+  it('covers every probe metric exactly once with a label and parser', () => {
+    const keys = PROBE_METRICS.map((metric) => metric.key);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(keys).toContain('revealed');
+    for (const metric of PROBE_METRICS) {
+      expect(findProbeMetric(metric.key)).toBe(metric);
+      expect(metric.label.length).toBeGreaterThan(0);
+    }
+    expect(probeMetrics()).toMatchObject({ revealed: 0, loadingToReveal: 0 });
+    expect(probeMetrics({ revealed: 570 }).revealed).toBe(570);
   });
 
   it('fills a complete metric set from partial overrides', () => {

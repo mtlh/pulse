@@ -40,6 +40,8 @@ interface Lhr {
   categories?: { accessibility?: { auditRefs?: unknown } };
   lighthouseVersion?: unknown;
   environment?: { hostUserAgent?: unknown };
+  finalDisplayedUrl?: unknown;
+  finalUrl?: unknown;
 }
 
 function asObject(value: unknown): JsonObject | undefined {
@@ -309,10 +311,18 @@ export function extractResult(lhr: Lhr, url: string, preset: Preset, runs: numbe
   const thirdPartyMainThread = thirdPartyCpuAll.reduce((total, item) => total + item.mainThreadTime, 0);
   const consoleErrors = extractConsoleErrors(lhr);
 
+  const finalUrl = asString(lhr.finalDisplayedUrl) ?? asString(lhr.finalUrl);
+  const documentRequest = requests.find(
+    (request) => request.resourceType === 'Document' || request.url === (finalUrl ?? url),
+  );
+  const mainDocumentStatus = documentRequest?.statusCode;
+
   return {
     url,
     preset,
     runs,
+    ...(finalUrl ? { finalUrl } : {}),
+    ...(mainDocumentStatus !== undefined ? { mainDocumentStatus } : {}),
     capturedAt: new Date().toISOString(),
     lighthouseVersion: typeof lhr.lighthouseVersion === 'string' ? lhr.lighthouseVersion : undefined,
     chromeVersion:

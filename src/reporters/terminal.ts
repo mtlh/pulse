@@ -1,9 +1,9 @@
 import pc from 'picocolors';
 import { checkViews } from '../checks.js';
 import { formatValue } from '../format.js';
-import type { ApiReportEntry, Check, PulseReport, ReportEntry } from '../types.js';
+import type { ApiReportEntry, Check, ProbeReportEntry, PulseReport, ReportEntry } from '../types.js';
 import { padRight, truncate } from '../util/text.js';
-import { apiSpreadParts, spreadParts } from './spread.js';
+import { apiSpreadParts, probeSpreadParts, spreadParts } from './spread.js';
 
 const SPREAD_PREFIX = '  spread   ';
 const SPREAD_WIDTH = 100;
@@ -86,18 +86,29 @@ function printApiEntry(entry: ApiReportEntry): void {
   if (spread) console.log(pc.dim(spread));
 }
 
+function printProbeEntry(entry: ProbeReportEntry): void {
+  console.log('');
+  console.log(pc.bold(entry.url ? `${entry.name} — ${entry.url}` : entry.name));
+  console.log(pc.dim(`  probe · ${entry.result.runs} run${entry.result.runs === 1 ? '' : 's'}`));
+  printChecks(entry.checks);
+
+  const spread = spreadLine(probeSpreadParts(entry));
+  if (spread) console.log(pc.dim(spread));
+}
+
 export function printReport(report: PulseReport): void {
   console.log('');
   console.log(
     `${pc.bold('pulse')} ${pc.dim(
-      `${report.presets.join(' + ') || 'API'} · ${report.runs} run${
+      `${report.presets.join(' + ') || (report.probeResults?.length ? 'probe' : 'API')} · ${report.runs} run${
         report.runs === 1 ? '' : 's'
       } · ${report.generatedAt}`,
     )}`,
   );
 
   const apiResults = report.apiResults ?? [];
-  const hasBothKinds = report.results.length > 0 && apiResults.length > 0;
+  const probeResults = report.probeResults ?? [];
+  const hasBothKinds = report.results.length > 0 && (apiResults.length > 0 || probeResults.length > 0);
 
   if (hasBothKinds) {
     console.log('');
@@ -106,12 +117,19 @@ export function printReport(report: PulseReport): void {
 
   for (const entry of report.results) printEntry(entry);
 
-  if (hasBothKinds) {
+  if (apiResults.length > 0 && (hasBothKinds || probeResults.length > 0)) {
     console.log('');
     console.log(pc.bold('API timings'));
   }
 
   for (const entry of apiResults) printApiEntry(entry);
+
+  if (probeResults.length > 0) {
+    console.log('');
+    console.log(pc.bold('Probes'));
+  }
+
+  for (const entry of probeResults) printProbeEntry(entry);
 
   console.log('');
   const summary = [

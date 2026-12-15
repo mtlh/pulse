@@ -28,8 +28,10 @@ and focuses on:
 - **Median of N runs**, with a navigation warm-up and the spread reported.
 - **New accessibility violations**, broken down by impact, so existing debt does not block
   adoption.
-- **Authenticated pages and APIs**, with bearer tokens or Basic credentials from the
-  environment and separate UI/API timing tables.
+- **Authenticated pages and APIs**, with bearer tokens, Basic credentials or cookies from
+  the environment and separate UI/API/probe tables. A cookie-gated signed-in app (and an
+  Electron shell loading it) audits like any other target — see
+  [Signed-in apps and Electron](#signed-in-apps-and-electron).
 - **One self-contained HTML report** you can attach to a PR.
 - **One config file** that defines every minimum in one place.
 
@@ -164,15 +166,36 @@ are percentages (`10` or `"10%"`); CLS and counts are numbers.
   `apiBudgets` supplies defaults that each endpoint deep-merges over. The response body is
   streamed only to count its bytes: a body larger than 10 MiB fails that endpoint with a
   clear error instead of buffering an unbounded response in the audit job.
-- `auth` is `{ "type": "bearer", "token": "..." }` or
-  `{ "type": "basic", "username": "...", "password": "..." }`. Values support `${ENV_VAR}`
-  expansion, so secrets stay in CI. Only names starting with `PULSE_` are expanded; another
-  name has to be listed in `PULSE_ENV_ALLOW` (comma-separated), which the workflow sets. A
-  repository-controlled config therefore cannot read unrelated CI secrets. Set it in the
-  workflow, not in a `package.json` script that the repository controls. Authentication is
-  resolved at run time and is never written to the report or baseline.
+- `auth` is `{ "type": "bearer", "token": "..." }`,
+  `{ "type": "basic", "username": "...", "password": "..." }`, or cookie auth:
+  `{ "type": "cookie", "header": "session=${PULSE_COOKIE}" }` or
+  `{ "type": "cookie", "cookies": [{ "name": "olantis_demo", "value": "${PULSE_DEMO_VALUE}" }] }`.
+  Values support `${ENV_VAR}` expansion, so secrets stay in CI. Only names starting with
+  `PULSE_` are expanded; another name has to be listed in `PULSE_ENV_ALLOW`
+  (comma-separated), which the workflow sets. A repository-controlled config therefore
+  cannot read unrelated CI secrets. Set it in the workflow, not in a `package.json` script
+  that the repository controls. Authentication is resolved at run time and is never written
+  to the report or baseline. Cookie auth works for page and API targets alike; a raw
+  `header` value is sent as-is, a `cookies` list is joined as `name=value` pairs.
 - Authenticated page audits send the header to every request in the Lighthouse run, including
-  third-party requests. Use a token scoped to the staging/test environment.
+  third-party requests. Use a token (or cookie) scoped to the staging/test environment —
+  for a signed-in app, prefer a demo/test session cookie over a real user's session.
+- `expect` guards that the audited page is the intended one. Without it, a gated route
+  that redirects to sign-in can audit the login page and look green:
+
+  ```json
+  {
+    "url": "https://app.example.com/dashboard",
+    "auth": { "type": "cookie", "cookies": [{ "name": "session", "value": "${PULSE_SESSION}" }] },
+    "expect": { "finalPath": "/dashboard", "notFinalPath": "/login", "textIncludes": "Workspace" }
+  }
+  ```
+
+  `finalUrl` (exact), `finalPath`, `notFinalPath`, `status` (main-document HTTP status)
+  and `textIncludes` (a substring of the visible body text, checked by one pre-run
+  navigation in the same browser) are all verified. Any mismatch is a failing
+  `intendedPage` check whose reason names the page that was actually audited.
+
 - API runs are not warmed up: `runs` requests are executed, so POST/PUT/PATCH/DELETE targets
   repeat their side effect. Use `runs: 1` for unsafe methods when that matters.
 - `strict: true` makes an absolute `max` breach fail even when the metric improved versus
@@ -220,6 +243,92 @@ API baselines are ignored when the measured run count changes, just like UI base
 
 Read [docs/budgets.md](https://github.com/mtlh/pulse-audit/blob/main/docs/budgets.md) for the
 exact pass/fail semantics, impact buckets and `ignoreRules`.
+
+## Signed-in apps and Electron
+
+Two gaps hide the product surface from a public-page audit: the signed-in app sits behind
+a cookie, and the desktop shell is not a browser page at all. Both are covered without
+hardcoding any one app.
+
+**Cookie auth + the intended-page guard** (above) audits a signed-in route: Pulse sends
+the cookie, and `expect` fails the run if it lands on sign-in instead of the app.
+
+**Probes** measure anything Pulse can launch. A probe target names a command, the
+environment that turns its tracing on, and a trace file format; Pulse launches it `runs`
+times, reads the milestone marks, and budgets them like page metrics (median of N,
+baselines, spreads, every reporter). The motivating case is an Electron shell: launch the
+app binary with its startup trace on, map its marks to probe metrics, and gate
+spawn → window visible / view loading / DOM ready / revealed / load complete. A generic
+command → trace-file contract keeps the runner app-agnostic: any tool that can write
+JSONL marks (or a flat JSON metrics object) to a file is a probe.
+
+```json
+{
+  "probe": [
+    {
+      "name": "electron-shell",
+      "url": "https://app.example.com",
+      "command": "${PULSE_ELECTRON_BINARY}",
+      "args": ["."],
+      "cwd": "${PULSE_APP_DIR}",
+      "env": {
+        "APP_STARTUP_TRACE": "1",
+        "APP_STARTUP_TRACE_FILE": "${PULSE_PROBE_TRACE_FILE}",
+        "APP_PROFILE": "${PULSE_PROBE_PROFILE_DIR}"
+      },
+      "runs": 3,
+      "freshProfile": true,
+      "trace": {
+        "format": "jsonl",
+        "prefix": "APP-TRACE ",
+        "marks": {
+          "windowVisible": "window:shown",
+          "viewLoading": "view:did-start-loading",
+          "revealed": "view:revealed",
+          "loadComplete": "view:did-finish-load"
+        }
+      },
+      "waitForMarks": ["view:revealed", "view:did-finish-load"],
+      "budgets": { "revealed": { "max": "1200ms", "regression": 20 } }
+    }
+  ]
+}
+```
+
+Per run, `${PULSE_PROBE_TRACE_FILE}`, `${PULSE_PROBE_PROFILE_DIR}` and
+`${PULSE_PROBE_INDEX}` are substituted in `command`/`args`/`cwd`/`env` values before
+normal `${ENV_VAR}` expansion. With `freshProfile: true` every run gets a brand-new
+profile directory (first-launch numbers); otherwise one throwaway profile is reused for
+the target's runs. Pulse polls the trace file, stops when every `waitForMarks` event has
+been seen (or the process exits, or `timeoutMs` elapses), then terminates the process
+tree. `ELECTRON_RUN_AS_NODE` is dropped from the child environment unless the target sets
+it explicitly — terminals and agents commonly export it, which silently turns Electron
+into plain Node.
+
+Empty probe data **fails**, loudly: if a run produces no mapped milestones, the
+`probeData` check fails with a diagnosis (including the classic Electron case — only
+startup marks seen means a running installed instance likely holds the single-instance
+lock and every launch quit immediately). A budgeted metric that was never measured fails
+as `no data` rather than passing on a fake zero. Probe baselines are keyed
+`probe::<name>` and compare only at equal run counts, like pages and APIs.
+
+There is deliberately **no web-vs-Electron subtraction**. Lighthouse numbers are simulated
+(mobile throttling applied to a trace) while Electron milestones are real wall-clock
+launch time; subtracting one from the other produces a confident, meaningless delta. The
+comparable numbers already exist: budget the web page and the Electron milestones
+separately for the same URL, and use `loadingToReveal` (view loading → revealed, inside
+the Electron launch) and the spawn → view-loading milestone when you need to isolate what
+the shell itself costs before the web content even starts.
+
+Worked example: [docs/examples/olantis.pulse.json](https://github.com/mtlh/pulse-audit/blob/main/docs/examples/olantis.pulse.json)
+audits the Olantis landing page, its cookie-gated `/dashboard` (demo session), and the
+Electron shell against the deployed site, with budgets derived from measured medians
+(landing LCP ≈ 0.93 s; signed-in dashboard LCP ≈ 1.08 s; Electron spawn → revealed
+≈ 0.6–0.7 s, spawn → load complete ≈ 0.8 s on the dogfood machine, 2026-12-15).
+
+Interaction/INP scripting (clicking through the signed-in app) is **out of scope**: there
+is no scripted-interaction target, and none of the above pretends to measure it. Page
+load, signed-in bootstrap and shell launch are what Pulse gates today.
 
 ## Speed: Chrome reuse, concurrency and `--fast`
 
@@ -382,15 +491,16 @@ audit.
 - `--summary` now replaces its `<!-- pulse:start -->` block instead of appending a duplicate
   section.
 
-## Report schema v4
+## Report schema v5
 
-`PulseReport.version` is `"4"`. Each UI report entry now also carries:
+`PulseReport.version` is `"5"`. v5 adds `probeResults` (external-probe entries, kept
+separate like `apiResults`). Each UI report entry also carries `method` (`"lighthouse"`
+or `"fast"`) and, for fast entries, `enforcedBudgets`. Page audits record `finalUrl` and
+`mainDocumentStatus`; when a target declares `expect.textIncludes`, the audit also carries
+`documentTitle` and `contentMatched`.
 
-- `method`: `"lighthouse"` or `"fast"`.
-- `enforcedBudgets`: the budget metrics a fast pre-check actually checked. Absent for
-  Lighthouse entries.
-
-Baselines are still version 3; the report version is independent of the baseline format.
+Baselines are still version 3 (now with an optional `probeResults` map); the report
+version is independent of the baseline format.
 
 ## Use in CI
 

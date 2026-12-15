@@ -12,6 +12,96 @@ to verify it.
 
 ---
 
+## Signed-in apps + Electron probes (2026-12-15)
+
+Pulse now audits the signed-in surface and the Electron shell, not just public landing
+pages. Motivation: Olantis dogfood showed the public audit was green while the actual
+product (`/dashboard` behind WorkOS, and the Electron shell loading the deployed site) was
+unmeasured — and a redirect-to-login could look green.
+
+Design, kept to the smallest coherent slice:
+
+- **Cookie auth** (`{type:'cookie', header}` or a `cookies` list) for page and API targets,
+  through the same `${ENV_VAR}` expansion and `PULSE_ENV_ALLOW` discipline as bearer/basic
+  (`src/auth.ts`). Resolved by `resolveAuthHeaders`/`resolveCookieHeader`; sent as a
+  `Cookie` header (Lighthouse `extraHeaders` for pages, fetch header for APIs) and never
+  written to a report or baseline. Header-based rather than storage-state import: it fits
+  the existing runner lanes unchanged, works for `fetch` targets, and the
+  scoped-to-staging warning already documented for auth headers applies. (A signed
+  Olantis demo-session cookie is only obtainable by minting one via `GET /api/demo`;
+  `olantis_demo=1` is rejected by the deployed app.)
+- **Intended-page guard** (`expect` on a page target): `finalUrl`, `finalPath`,
+  `notFinalPath`, `status`, `textIncludes`. Final URL/status come from the LHR
+  (`AuditResult.finalUrl`, `mainDocumentStatus`); `textIncludes` is checked by one pre-run
+  puppeteer navigation with the same auth headers (`contentMatched`, `documentTitle`).
+  Mismatches — or an unchecked content expectation — fail an `intendedPage` check in
+  `compare.ts`, shown by every reporter.
+- **Generic probe targets** (`probe` in config, `src/probe.ts`): launch a command `runs`
+  times, poll its trace file (`jsonl` marks with optional prefix, or a flat `json`
+  metrics object), map trace events to the new `PROBE_METRICS` registry
+  (`windowVisible`, `viewLoading`, `domReady`, `revealed`, `loadComplete`,
+  `loadingToReveal`), median them, and budget/baseline/report them like pages and APIs
+  (`probe::<name>` baseline keys, report schema v5). `${PULSE_PROBE_TRACE_FILE}`,
+  `${PULSE_PROBE_PROFILE_DIR}` and `${PULSE_PROBE_INDEX}` are substituted per run in
+  command/args/cwd/env before normal env expansion; resolved secrets never reach a
+  result. `freshProfile` gives each run a new profile directory. `ELECTRON_RUN_AS_NODE`
+  is stripped from the child env unless the target sets it. Empty/no-data probes fail a
+  `probeData` check with a diagnosis (single-instance-lock hint when only startup marks
+  appear); budgeted-but-unmeasured metrics fail as `no data`, never pass on zero.
+- **No web-vs-Electron subtraction**: Lighthouse timings are simulated, Electron
+  milestones are real wall-clock; the delta is not meaningful. Budget both sides for the
+  same URL and use `loadingToReveal`/`viewLoading` to isolate shell cost. Documented in
+  README + `docs/budgets.md`.
+- **Interaction/INP scripting is out of scope** and not half-done: no scripted clicks or
+  interaction timings anywhere in this slice.
+
+Decisions from §2 all stand: no Lighthouse rebuild, baseline deltas + median-of-N,
+ratchet semantics, single self-contained HTML report, npx delivery, no composite action.
+New metrics went through the registry per `docs/architecture.md` (separate
+`PROBE_METRICS` list sharing `MetricDefinition`; page/API registries untouched).
+
+### Dogfood (Olantis, 2026-12-15, this machine)
+
+Baseline reproduced first: landing `https://olantis.vercel.app/`, 1 run mobile —
+LCP 930 ms (brief said 933 ms), FCP equal, 1 a11y violation. Full example config:
+`docs/examples/olantis.pulse.json` (env placeholders only; no secrets committed).
+Real medians (`runs: 3`, mobile), used to derive the example budgets:
+
+| Target                          | Metric                 | Median                                       |
+| ------------------------------- | ---------------------- | -------------------------------------------- |
+| Landing (web)                   | LCP / FCP              | 935 ms / 935 ms (a11y 1)                     |
+| `/dashboard` (web, demo cookie) | LCP / FCP              | 1.08 s / 1.08 s (a11y 0, intended-page pass) |
+| Electron shell (fresh profile)  | spawn → window visible | 309 ms                                       |
+|                                 | spawn → view loading   | 268 ms                                       |
+|                                 | spawn → revealed       | 680 ms                                       |
+|                                 | spawn → load complete  | 792 ms                                       |
+|                                 | view loading → reveal  | 399 ms                                       |
+
+Electron launched unpackaged (`electron.exe .` in the Olantis `electron/` dir) with
+`OLANTIS_STARTUP_TRACE=1` and per-run trace file + fresh profile. Paint timings were not
+budgeted: Olantis bench paint rows return empty in this shell, so paint/FCP-in-Electron
+remains unproven and intentionally unmeasured here.
+
+Forced regressions proven: no/expired cookie → `intendedPage` FAIL naming the WorkOS
+landing (observed live mid-debugging with a truncated token); probe that only emits
+`main:module-loaded` → `probeData` FAIL with the single-instance-lock diagnosis (flow
+test). Live machine notes: a running installed Olantis held the lock during dogfood (the
+fresh-profile launch used a different profile/lock and was unaffected), and the shell
+exports `ELECTRON_RUN_AS_NODE=1`, which the probe runner now strips.
+
+Verification: `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm test`
+(323 passed, 18 skipped), `npm run test:e2e` (see §5). New tests: cookie auth unit tests,
+probe trace/median/diagnosis unit tests, intended-page guard unit tests, and
+`test/flows/signed-in.e2e.test.ts` (cookie-gated fixture dashboard pass + no-cookie fail;
+fake trace-writing Electron fixture median + baseline; lock-style empty probe fail).
+Fixture gained a `/dashboard` demo-cookie route and `/login` page.
+
+Not done / follow-ups: storage-state import (skipped by design above); paint timing in
+Electron; scripted interaction/INP; probe `--fast` interplay (probes are unaffected by
+`--fast` and never baseline under it). Not released; `package.json` version unchanged.
+
+---
+
 ## Shared components refactor
 
 The metric list, labels, formats, unit parsers and `--fast` classification now live in one
@@ -253,6 +343,7 @@ pulse-audit/
 │   ├── scheduler.ts               bounded, order-preserving concurrency
 │   ├── fast.ts                    opt-in axe/network pre-check and escalation rules
 │   ├── api.ts                     authenticated fetch timing, median pick
+│   ├── probe.ts                   generic external probe runner (launch, trace marks, median)
 │   ├── extract.ts                 LHR -> AuditResult
 │   ├── compare.ts                 pure budget evaluation
 │   ├── report.ts                  ReportEntry assembly
