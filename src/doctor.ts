@@ -6,8 +6,8 @@ import {
   baselineKey,
   baselinePath,
   lighthouseMajor,
+  parseBaseline,
   probeBaselineKey,
-  readBaseline,
 } from './baseline.js';
 import { findChromeBinary, chromeSandbox } from './chrome.js';
 import { expectedStatus } from './compare.js';
@@ -159,7 +159,9 @@ async function inspectBaseline(path: string): Promise<{ check: DoctorCheck; base
   const rawVersion = isRecord(parsed) ? parsed.version : undefined;
 
   try {
-    const baseline = await readBaseline(path);
+    // The file was already read above to distinguish "missing" (a warning)
+    // from "unreadable" (a failure); parse that copy instead of reading twice.
+    const baseline = parseBaseline(parsed, path);
     const uiCount = Object.keys(baseline.results).length;
     const apiCount = Object.keys(baseline.apiResults ?? {}).length;
     const probeCount = Object.keys(baseline.probeResults ?? {}).length;
@@ -290,6 +292,14 @@ function checkActionTargets(config: PulseConfig, baseline: BaselineFile): Doctor
 export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResult> {
   const checks: DoctorCheck[] = [checkNode()];
 
+  // Start loading the config (reading the file, importing zod) immediately so
+  // it overlaps the Chrome and sandbox checks instead of queueing behind
+  // them. The checks array keeps its declared order regardless.
+  const configOutcome = loadConfig(options.configPath ?? '.pulse.json').then(
+    (config) => ({ config, error: undefined as unknown }),
+    (error: unknown) => ({ config: undefined as PulseConfig | undefined, error }),
+  );
+
   const chrome = await (options.checkChrome ?? checkChrome)();
   checks.push({
     name: 'chrome',
@@ -298,9 +308,8 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResu
   });
   checks.push(checkSandbox());
 
-  let config: PulseConfig | undefined;
-  try {
-    config = await loadConfig(options.configPath ?? '.pulse.json');
+  const { config, error: configError } = await configOutcome;
+  if (config) {
     const apiCount = config.api?.length ?? 0;
     const probeCountConfig = config.probe?.length ?? 0;
     const actionCount = resolveActions(config).length;
@@ -316,23 +325,29 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResu
         aliasCount > 0 ? `, ${aliasCount} aliased action${aliasCount === 1 ? '' : 's'}` : ''
       })`,
     });
-  } catch (error) {
-    checks.push({ name: 'config', status: 'fail', detail: errorMessage(error) });
-  }
-
-  if (config) {
-    const outDir = config.report.outDir;
-    try {
-      await mkdir(outDir, { recursive: true });
-      checks.push({ name: 'report', status: 'pass', detail: `${outDir} is writable` });
-    } catch (error) {
-      checks.push({ name: 'report', status: 'fail', detail: `${outDir}: ${errorMessage(error)}` });
-    }
+  } else {
+    checks.push({ name: 'config', status: 'fail', detail: errorMessage(configError) });
   }
 
   const resolvedBaselinePath =
     options.baselinePath ?? (config ? baselinePath(config.report.outDir) : '.pulse/baseline.json');
-  const inspected = await inspectBaseline(resolvedBaselinePath);
+
+  // The report-directory probe and the baseline read are independent; run
+  // them together and keep the original check order when reporting.
+  const [reportCheck, inspected] = await Promise.all([
+    (async (): Promise<DoctorCheck | undefined> => {
+      if (!config) return undefined;
+      const outDir = config.report.outDir;
+      try {
+        await mkdir(outDir, { recursive: true });
+        return { name: 'report', status: 'pass', detail: `${outDir} is writable` };
+      } catch (error) {
+        return { name: 'report', status: 'fail', detail: `${outDir}: ${errorMessage(error)}` };
+      }
+    })(),
+    inspectBaseline(resolvedBaselinePath),
+  ]);
+  if (reportCheck) checks.push(reportCheck);
   checks.push(inspected.check);
 
   if (config && inspected.baseline) {

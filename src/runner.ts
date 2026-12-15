@@ -1,4 +1,3 @@
-import * as chromeLauncher from 'chrome-launcher';
 import type * as LighthouseNamespace from './lighthouse.js';
 import { resolveAuthHeaders } from './auth.js';
 import { chromeLaunchFlags, chromeSandbox, findChromeBinary, type ChromeSandbox } from './chrome.js';
@@ -548,9 +547,22 @@ export type ChromeLauncher = (options: {
  * Launches Chrome with the sandbox decision, retrying once without the sandbox
  * only when Chrome itself reports that the sandbox is unavailable.
  */
+/**
+ * Launches via chrome-launcher, imported lazily: the import rides along with
+ * the Lighthouse import in `createAuditSession` instead of taxing every
+ * library import and CLI fast path.
+ */
+async function launchWithChromeLauncher(options: {
+  chromePath: string;
+  chromeFlags: string[];
+}): Promise<ChromeInstance> {
+  const { launch } = await import('./chrome-launcher.js');
+  return launch(options);
+}
+
 export async function launchChromeWithFallback(
   chromePath: string,
-  launch: ChromeLauncher = (options) => chromeLauncher.launch(options),
+  launch: ChromeLauncher = launchWithChromeLauncher,
   sandbox: ChromeSandbox = chromeSandbox(),
 ): Promise<ChromeInstance> {
   if (sandbox.noSandbox) {

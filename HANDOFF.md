@@ -57,6 +57,69 @@ puppeteer-core) from quietly regressing.
 
 ---
 
+## CLI/library startup perf pass (2026-12-15)
+
+The self-audit above is now the before/after evidence for a startup pass. Same machine
+(Windows dev box, Node 24), `node scripts/cli-bench.mjs` medians, before measured locally
+at 93-98 ms / 96-123 ms / 306-344 ms / 289-326 ms (brief baseline: 121 / 85 / 321 / 345):
+
+| Path                             |      Before |     After (median of repeated bench runs) |
+| -------------------------------- | ----------: | ----------------------------------------: |
+| `--version`                      |  ~95-121 ms |                                    ~66 ms |
+| `--help`                         |  ~85-123 ms | ~90 ms (unchanged; still loads commander) |
+| `doctor --skip-network`          | ~306-344 ms |                               ~240-270 ms |
+| Library import (`dist/index.js`) | ~289-345 ms |                                   ~100 ms |
+| dist size                        |     21.4 MB |                       21.4 MB (unchanged) |
+
+Budgets in both `.pulse.json` and `.pulse-self.json` tightened on that evidence:
+`versionMs` 600 ms -> 400 ms, `doctorMs` 2 s -> 1.5 s, `importMs` 1.5 s -> 750 ms
+(several times the new medians, so shared CI runners should not flake). `helpMs` and
+`distBytes` unchanged.
+
+What changed:
+
+- **zod is no longer imported by the library entry.** All schema construction moved from
+  `config.ts` to `config-schema.ts` (`buildConfigSchema(z)` receives the zod module as a
+  value; that file never imports zod at runtime). `loadConfig` (async) awaits
+  `import('zod')`; the synchronous `configSchema` export is a proxy that builds the real
+  schema on first access via `require('zod')` and forwards `parse`/`safeParse`/`shape`/
+  prototype access to it. Zod import alone measured ~140-170 ms over an empty Node
+  process, which was most of the old library-import cost. The inferred
+  `z.ZodObject<...>` type of `configSchema` in `dist/index.d.ts` is unchanged (the
+  builder returns the same expression), and zod stays an external runtime dependency.
+  Subpath exports were considered and rejected: with the main entry lazy, they add
+  public surface for no measured benefit.
+- **chrome-launcher loads at launch time, not import time.** `src/chrome-launcher.ts`
+  mirrors `src/lighthouse.ts`; the runner dynamically imports it inside the default
+  launch, in parallel with the Lighthouse import. `chrome.ts` no longer imports
+  chrome-launcher either: `findChromeBinary` uses built-in standard locations (Windows:
+  the same env-prefix × Chrome/Chrome-SxS list chrome-launcher used; macOS:
+  `/Applications` and `~/Applications` bundles; Linux: the existing
+  `linuxChromeCandidates()` fallback). Trade-off to know: installs only discoverable via
+  chrome-launcher's macOS `lsregister` scan or its Linux desktop-file/`which` probing are
+  no longer found automatically — `CHROME_PATH` still wins, and internal callers can
+  still inject `installations`. Puppeteer-core was verified not to be on the library
+  import path (it is dynamically imported only by the warm-up/fast paths).
+- **`--version`/`-V` never loads commander.** `src/cli.ts` is now a thin entry that
+  answers the exact single-argument version invocation itself; everything else goes
+  through `src/cli-main.ts` (the former `src/cli.ts`) unchanged, including
+  `--version` with extra arguments. The audit action's lazy imports now load in
+  parallel (`Promise.all`) instead of sequentially.
+- **`doctor` overlaps independent sections.** The config load starts before the Chrome
+  check and overlaps it; the report-directory probe and baseline inspection run in
+  parallel (check order preserved). `inspectBaseline` also no longer reads the baseline
+  file twice: `parseBaseline` (extracted from `readBaseline`) parses the copy doctor
+  already read to distinguish missing from unreadable. Network checks were already
+  parallel; that is untouched.
+
+Verification: `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm test`
+(347 passed, 21 skipped), `PULSE_E2E=1` flow tests for cli-perf, actions, audit and init
+(14 passed), `node dist/cli.js audit -c .pulse-self.json` green, and repeated
+`scripts/cli-bench.mjs` runs for the medians above. No public API or audit-semantics
+change; Lighthouse vendoring seams untouched.
+
+---
+
 ## Signed-in apps + Electron probes (2026-12-15)
 
 Pulse now audits the signed-in surface and the Electron shell, not just public landing

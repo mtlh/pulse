@@ -457,8 +457,8 @@ Pulse dogfoods itself. A `command` action in this repo's `.pulse.json` runs
 `scripts/cli-bench.mjs`, which times cold-process startup of `--version`, `--help`,
 `doctor --skip-network` and a library import (one discarded warm-up, median of 7), plus the
 `dist` size, and budgets them like any other target. Measured on the Windows dev box
-(Node 24, 2026-12-15): `--version` 121 ms, `--help` 85 ms, `doctor` 321 ms, library import
-345 ms, `dist` 21.4 MB. The ceilings in config are roughly 3x those medians, so CI only
+(Node 24, 2026-12-15): `--version` ~66 ms, `--help` ~90 ms, `doctor` ~260 ms, library import
+~100 ms, `dist` 21.4 MB. The ceilings in config are several times those medians, so CI only
 fails on a real startup regression.
 
 `.pulse-self.json` is the same action as an actions-only config, without the live-site
