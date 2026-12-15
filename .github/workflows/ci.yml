@@ -40,3 +40,21 @@ jobs:
       - run: npm ci
       # Fixture audits, baseline flow, new axe debt and a packed install.
       - run: npm run test:e2e
+
+  # Pulse auditing itself: the actions-only self config times `--version`,
+  # `--help`, `doctor` and the library import and gates them on absolute
+  # budgets. No baseline is committed, so CI enforces the ceilings; a local
+  # `--update-baseline` run adds regression deltas on top.
+  cli-perf:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: node dist/cli.js audit -c .pulse-self.json --summary "$GITHUB_STEP_SUMMARY"

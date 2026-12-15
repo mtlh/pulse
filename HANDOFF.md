@@ -35,6 +35,28 @@ pin `@mtlh/pulse-audit@0.3.0` there once the release workflow publishes it.
 
 ---
 
+## Self-audit — CLI startup gate (2026-12-15)
+
+Pulse now verifies its own CLI performance with its own `command` action. The root
+`.pulse.json` dogfood config (portfolio page audit) gained a `cli-startup` action running
+`scripts/cli-bench.mjs`: cold-process medians (one discarded warm-up, 7 samples) for
+`--version`, `--help`, `doctor --skip-network` and a `dist/index.js` import, plus total
+`dist` bytes. Measured on the Windows dev box (Node 24, warm): 121 ms / 85 ms / 321 ms /
+345 ms / 21.4 MB. Budgets are ~3x those medians (600 ms / 600 ms / 2 s / 1.5 s / 30 MB,
+regression 25%/10%) so shared CI runners do not flake on the absolute ceilings.
+
+`.pulse-self.json` carries the identical action as an actions-only config for the
+`cli-perf` CI job (build, then `pulse audit -c .pulse-self.json`). No baseline is
+committed (`.pulse-self/` is gitignored, consistent with the dogfood baseline), so CI
+enforces absolute ceilings while a local `--update-baseline` adds regression deltas;
+`test/cli-perf.test.ts` fails if the two configs' actions drift apart, and
+`test/flows/cli-perf.e2e.test.ts` runs the self config end to end. Proven locally: seeding
+a tampered baseline (`versionMs` 121 -> 40) makes the next audit exit 1. The point of the
+gate is to keep the lazy-loading win (fast paths never pull in zod, Lighthouse or
+puppeteer-core) from quietly regressing.
+
+---
+
 ## Signed-in apps + Electron probes (2026-12-15)
 
 Pulse now audits the signed-in surface and the Electron shell, not just public landing
