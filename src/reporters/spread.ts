@@ -1,5 +1,6 @@
 import { formatRange } from '../format.js';
 import type {
+  ActionReportEntry,
   ApiMetricKey,
   ApiReportEntry,
   AuditMetrics,
@@ -90,4 +91,26 @@ export function probeSpreadRows(entry: ProbeReportEntry): SpreadRow[] {
 
 export function probeSpreadParts(entry: ProbeReportEntry): string[] {
   return spreadText(probeSpreadRows(entry));
+}
+
+/** Generic action metrics are a bag, so the spread key is the check's metric name itself. */
+export function actionSpreadRows(entry: ActionReportEntry): SpreadRow[] {
+  const samples = entry.result.samples;
+  if (!samples || samples.length < 2) return [];
+
+  const rows: SpreadRow[] = [];
+  for (const check of entry.checks) {
+    const values = samples.flatMap((sample) =>
+      Object.hasOwn(sample, check.metric) ? [sample[check.metric]] : [],
+    );
+    if (values.length < 2) continue;
+    const stat = metricStat(values);
+    if (stat.max === stat.min) continue;
+    rows.push({ check, stat });
+  }
+  return rows;
+}
+
+export function actionSpreadParts(entry: ActionReportEntry): string[] {
+  return spreadText(actionSpreadRows(entry));
 }

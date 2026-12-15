@@ -232,6 +232,36 @@ Electron milestones are real launch wall-clock. Their difference is not a meanin
 "shell overhead". Budget each side for the same URL and use `loadingToReveal` /
 `viewLoading` inside the launch to isolate shell cost.
 
+## Generic action budgets (`ui` / `command` / `custom`)
+
+Consumer-defined actions produce a free-form metric bag, so their budgets are
+free-form too: metric name → the usual rule, plus optional `label` and
+`format` (`ms` by default). See [actions.md](actions.md) for the full model.
+
+```jsonc
+"actions": [
+  {
+    "name": "filter-products",
+    "kind": "ui",
+    "url": "https://example.com/products",
+    "steps": [{ "action": "waitForText", "text": "results", "metric": "resultsVisible" }],
+    "budgets": {
+      "duration": { "max": "2s", "regression": 20 },
+      "resultsVisible": { "max": "1s", "regression": 20, "label": "Results visible" },
+      "payloadBytes": { "max": "250kb", "format": "bytes", "severity": "warn" }
+    }
+  }
+]
+```
+
+Semantics match page budgets exactly (absolute `max`, baseline `regression`,
+severity, strict mode, the ratchet). Two differences: a budgeted metric the
+action never produced fails with the action's diagnosis instead of passing on
+`0`, and an action with no metrics at all always fails. Action baselines are
+keyed `action::<name>` and are comparable only for the same name, kind and
+run count. `actionBudgets` at the config root supplies defaults (a
+warning-level `duration` regression).
+
 ## Why both `max` and `regression`
 
 A pure absolute budget fails on a permanently slow page even when a PR improves it. A pure

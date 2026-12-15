@@ -6,9 +6,32 @@ to verify it.
 
 - **Repository:** `github.com/mtlh/pulse-audit`
 - **Owner:** Matthew Harvey (`github.com/mtlh`)
-- **Status:** v0.2.1 live on npm as `@mtlh/pulse-audit`; trustworthy-gate, WSL, the dependency refresh and the performance pass are merged; npx-first, no composite action
-- **Git:** `main` pushed; `v0.2.1` tagged and pushed by the release workflow
+- **Status:** v0.3.0 adds consumer-defined actions on top of v0.2.1 (live on npm as `@mtlh/pulse-audit`); trustworthy-gate, WSL, the dependency refresh and the performance pass are merged; npx-first, no composite action
+- **Git:** `main` pushed; release workflow publishes `v0.3.0` on merge
 - **Related portfolio:** `PortfolioV2` (separate local checkout)
+
+---
+
+## Consumer-defined actions (v0.3.0)
+
+Consumers declare _what_ to run; Pulse owns N runs, retries, per-run timeouts, per-metric
+medians, `action::<name>` baselines, budgets, reporting and exit codes. A unified `actions`
+block supports `page`/`api`/`probe` aliases (resolving into the existing target lists, so
+their baselines and reports are unchanged) plus two generic kinds: `ui` (declarative
+Puppeteer steps — navigate/click/fill/press/waitFor/waitForText/waitForUrl/scroll/wait —
+each timed under a consumer `metric`, always with a total `duration`, with page auth and
+the `expect` guard) and `command` (any shell command, timed, harvesting a JSON metric bag
+from `${PULSE_ACTION_METRICS_FILE}` or stdout). Programmatic consumers get
+`runCustomAction({ name, runs, execute })` for drivers Pulse does not ship (Playwright
+Electron, native binaries); a bare number return becomes `{ duration }`. Generic budgets
+live in the same `{max, regression, severity}` shape plus optional `label`/`format`;
+a budgeted metric an action never produced fails with its diagnosis instead of passing on
+0, and `actionBudgets` supplies root defaults. Report schema is now v6 (`actionResults` in
+terminal/Markdown/HTML/JSON, with run spread). `--fast` still only affects page targets.
+Full model: `docs/actions.md`; runnable examples: `docs/examples/olantis.pulse.json`
+(signed-in page + Electron probe as actions) and `docs/examples/portfolio.pulse.json`
+(page + UI action + build timing). Downstream adoption threads: PortfolioV2 and Olantis;
+pin `@mtlh/pulse-audit@0.3.0` there once the release workflow publishes it.
 
 ---
 

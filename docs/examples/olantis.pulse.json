@@ -1,20 +1,26 @@
 {
   "preset": "mobile",
   "runs": 3,
-  "urls": [
-    "https://olantis.vercel.app/",
+  "urls": [],
+  "actions": [
     {
+      "name": "landing",
+      "kind": "page",
+      "url": "https://olantis.vercel.app/"
+    },
+    {
+      "name": "dashboard-signed-in",
+      "kind": "page",
       "url": "https://olantis.vercel.app/dashboard",
       "auth": {
         "type": "cookie",
         "cookies": [{ "name": "olantis_demo", "value": "${PULSE_OLANTIS_DEMO_VALUE}" }]
       },
       "expect": { "finalPath": "/dashboard", "notFinalPath": "/login", "status": 200 }
-    }
-  ],
-  "probe": [
+    },
     {
       "name": "olantis-electron",
+      "kind": "probe",
       "url": "https://olantis.vercel.app",
       "command": "${PULSE_ELECTRON_BINARY}",
       "args": ["."],

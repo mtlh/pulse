@@ -1,6 +1,7 @@
 import { mkdir } from 'node:fs/promises';
 import { resolveRequestHeaders } from './auth.js';
 import {
+  actionBaselineKey,
   apiBaselineKey,
   baselineKey,
   baselinePath,
@@ -10,7 +11,14 @@ import {
 } from './baseline.js';
 import { findChromeBinary, chromeSandbox } from './chrome.js';
 import { expectedStatus } from './compare.js';
-import { loadConfig, resolveApiTargets, resolveProbeTargets, resolveTargets, targetUrl } from './config.js';
+import {
+  loadConfig,
+  resolveActions,
+  resolveApiTargets,
+  resolveProbeTargets,
+  resolveTargets,
+  targetUrl,
+} from './config.js';
 import { LIGHTHOUSE_VERSION } from './lighthouse-version.js';
 import type { BaselineFile, PulseConfig, ResolvedApiTarget } from './types.js';
 import { errorMessage, isEnoent } from './util/errors.js';
@@ -258,6 +266,27 @@ function checkProbeTargets(config: PulseConfig, baseline: BaselineFile): DoctorC
   });
 }
 
+function checkActionTargets(config: PulseConfig, baseline: BaselineFile): DoctorCheck[] {
+  return resolveActions(config).map((target) => {
+    const key = actionBaselineKey(target.name);
+    const name = `baseline action ${target.name}`;
+    const entry = baseline.actionResults?.[key];
+
+    if (!entry) {
+      return { name, status: 'warn', detail: `no baseline entry for ${key}` };
+    }
+    if (entry.kind !== target.kind || entry.runs !== target.runs) {
+      return {
+        name,
+        status: 'fail',
+        detail: `entry is ${entry.kind}, ${entry.runs} run${entry.runs === 1 ? '' : 's'}; config expects ${target.kind}, ${target.runs}`,
+      };
+    }
+
+    return { name, status: 'pass', detail: key };
+  });
+}
+
 export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResult> {
   const checks: DoctorCheck[] = [checkNode()];
 
@@ -274,6 +303,8 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResu
     config = await loadConfig(options.configPath ?? '.pulse.json');
     const apiCount = config.api?.length ?? 0;
     const probeCountConfig = config.probe?.length ?? 0;
+    const actionCount = resolveActions(config).length;
+    const aliasCount = (config.actions ?? []).length - actionCount;
     checks.push({
       name: 'config',
       status: 'pass',
@@ -281,6 +312,8 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResu
         config.urls.length === 1 ? '' : 's'
       }${apiCount > 0 ? `, ${apiCount} API endpoint${apiCount === 1 ? '' : 's'}` : ''}${
         probeCountConfig > 0 ? `, ${probeCountConfig} probe${probeCountConfig === 1 ? '' : 's'}` : ''
+      }${actionCount > 0 ? `, ${actionCount} action${actionCount === 1 ? '' : 's'}` : ''}${
+        aliasCount > 0 ? `, ${aliasCount} aliased action${aliasCount === 1 ? '' : 's'}` : ''
       })`,
     });
   } catch (error) {
@@ -306,6 +339,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResu
     checks.push(...checkTargets(config, inspected.baseline, installedLighthouseMajor()));
     checks.push(...checkApiTargets(config, inspected.baseline));
     checks.push(...checkProbeTargets(config, inspected.baseline));
+    checks.push(...checkActionTargets(config, inspected.baseline));
   }
 
   if (!options.skipNetwork && config) {
@@ -316,7 +350,10 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResu
 
     // Doctor is diagnostic, so independent checks can run together. Promise.all
     // keeps the declared order in the results while overlapping the requests.
-    const [pageChecks, apiChecks] = await Promise.all([
+    const uiActions = resolveActions(config).filter(
+      (target) => target.kind === 'ui' && target.url !== undefined,
+    );
+    const [pageChecks, apiChecks, actionChecks] = await Promise.all([
       Promise.all(
         pages.map(async (page): Promise<DoctorCheck> => {
           const url = targetUrl(page);
@@ -338,9 +375,19 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResu
           };
         }),
       ),
+      Promise.all(
+        uiActions.map(async (target): Promise<DoctorCheck> => {
+          const result = await reachable(target.url ?? '');
+          return {
+            name: `action ${target.name} ${target.url ?? ''}`,
+            status: result.ok ? 'pass' : 'fail',
+            detail: result.detail,
+          };
+        }),
+      ),
     ]);
 
-    checks.push(...pageChecks, ...apiChecks);
+    checks.push(...pageChecks, ...apiChecks, ...actionChecks);
   }
 
   return { ok: !checks.some((check) => check.status === 'fail'), checks };

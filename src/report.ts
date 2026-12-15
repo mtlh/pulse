@@ -1,5 +1,6 @@
 import { countChecks } from './checks.js';
 import {
+  compareActionResult,
   compareApiResult,
   compareProbeResult,
   compareResult,
@@ -7,6 +8,9 @@ import {
   filterIgnoredViolations,
 } from './compare.js';
 import type {
+  ActionBudgetSet,
+  ActionReportEntry,
+  ActionResult,
   ApiBudgetSet,
   ApiReportEntry,
   ApiResult,
@@ -21,9 +25,9 @@ import type {
   ReportEntry,
 } from './types.js';
 
-// v5 adds probe results. v4 added the audit method and the budgets a fast
-// pre-check actually enforced.
-export const REPORT_VERSION = '5';
+// v6 adds consumer-defined action results. v5 adds probe results. v4 added
+// the audit method and the budgets a fast pre-check actually enforced.
+export const REPORT_VERSION = '6';
 
 export interface ReportInput {
   result: AuditResult;
@@ -46,6 +50,13 @@ export interface ProbeReportInput {
   result: ProbeResult;
   baseline: ProbeResult | null;
   budgets: ProbeBudgetSet;
+  strict?: boolean;
+}
+
+export interface ActionReportInput {
+  result: ActionResult;
+  baseline: ActionResult | null;
+  budgets: ActionBudgetSet;
   strict?: boolean;
 }
 
@@ -104,18 +115,36 @@ export function probeReportEntry(input: ProbeReportInput): ProbeReportEntry {
   };
 }
 
+export function actionReportEntry(input: ActionReportInput): ActionReportEntry {
+  return {
+    name: input.result.name,
+    label: input.result.label,
+    kind: input.result.kind,
+    ...(input.result.url ? { url: input.result.url } : {}),
+    result: input.result,
+    baseline: input.baseline,
+    checks: compareActionResult(input.result, input.baseline, {
+      budgets: input.budgets,
+      strict: input.strict,
+    }),
+  };
+}
+
 export function buildReport(
   inputs: ReportInput[],
   apiInputs: ApiReportInput[] = [],
   probeInputs: ProbeReportInput[] = [],
+  actionInputs: ActionReportInput[] = [],
 ): PulseReport {
   const entries = inputs.map(reportEntry);
   const apiResults = apiInputs.map(apiReportEntry);
   const probeResults = probeInputs.map(probeReportEntry);
+  const actionResults = actionInputs.map(actionReportEntry);
   const checks = [
     ...entries.flatMap((entry) => entry.checks),
     ...apiResults.flatMap((entry) => entry.checks),
     ...probeResults.flatMap((entry) => entry.checks),
+    ...actionResults.flatMap((entry) => entry.checks),
   ];
 
   const presets: Preset[] = [];
@@ -126,6 +155,7 @@ export function buildReport(
   const uiRuns = entries.reduce((max, entry) => Math.max(max, entry.audit.runs), 0);
   const apiRuns = apiResults.reduce((max, entry) => Math.max(max, entry.result.runs), 0);
   const probeRuns = probeResults.reduce((max, entry) => Math.max(max, entry.result.runs), 0);
+  const actionRuns = actionResults.reduce((max, entry) => Math.max(max, entry.result.runs), 0);
   const counts = countChecks(checks);
   const inputPreset = inputs[0]?.config.preset ?? 'mobile';
   const firstPreset: Preset = presets.length > 0 ? presets[0] : inputPreset;
@@ -135,7 +165,7 @@ export function buildReport(
     generatedAt: new Date().toISOString(),
     preset: firstPreset,
     presets,
-    runs: Math.max(uiRuns, apiRuns, probeRuns),
+    runs: Math.max(uiRuns, apiRuns, probeRuns, actionRuns),
     results: entries,
     failed: counts.failed,
     warned: counts.warned,
@@ -144,5 +174,6 @@ export function buildReport(
 
   if (apiResults.length > 0) report.apiResults = apiResults;
   if (probeResults.length > 0) report.probeResults = probeResults;
+  if (actionResults.length > 0) report.actionResults = actionResults;
   return report;
 }
