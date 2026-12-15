@@ -44,12 +44,33 @@ export function expandEnv(value: string, env: NodeJS.ProcessEnv = process.env): 
   });
 }
 
+/**
+ * Resolves the `Cookie` header value for cookie auth. A raw `header` value is
+ * used as-is (after expansion); a `cookies` list is joined as `name=value`
+ * pairs. When both are set, both contribute (header first, then the list).
+ */
+export function resolveCookieHeader(
+  auth: Extract<AuthConfig, { type: 'cookie' }>,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const parts: string[] = [];
+  if (auth.header) parts.push(expandEnv(auth.header, env));
+  for (const cookie of auth.cookies ?? []) {
+    parts.push(`${cookie.name}=${expandEnv(cookie.value, env)}`);
+  }
+  return parts.join('; ');
+}
+
 export function resolveAuthHeaders(
   auth: AuthConfig,
   env: NodeJS.ProcessEnv = process.env,
 ): Record<string, string> {
   if (auth.type === 'bearer') {
     return { Authorization: `Bearer ${expandEnv(auth.token, env)}` };
+  }
+
+  if (auth.type === 'cookie') {
+    return { Cookie: resolveCookieHeader(auth, env) };
   }
 
   const username = expandEnv(auth.username, env);
@@ -77,8 +98,9 @@ export function resolveRequestHeaders(
 
   // HTTP header names are case-insensitive; drop a hand-written value before
   // the auth block writes the canonical one.
-  const withoutAuthorization = Object.fromEntries(
-    Object.entries(resolved).filter(([name]) => name.toLowerCase() !== 'authorization'),
+  const authHeader = auth.type === 'cookie' ? 'cookie' : 'authorization';
+  const withoutAuthHeader = Object.fromEntries(
+    Object.entries(resolved).filter(([name]) => name.toLowerCase() !== authHeader),
   );
-  return { ...withoutAuthorization, ...resolveAuthHeaders(auth, env) };
+  return { ...withoutAuthHeader, ...resolveAuthHeaders(auth, env) };
 }

@@ -1,5 +1,11 @@
 import { formatDelta, formatPercent, formatValue, type ValueFormat } from './format.js';
-import { API_METRICS, AUDIT_METRICS, budgetRuleConfigured, type AuditMetricDefinition } from './metrics.js';
+import {
+  API_METRICS,
+  AUDIT_METRICS,
+  PROBE_METRICS,
+  budgetRuleConfigured,
+  type AuditMetricDefinition,
+} from './metrics.js';
 import type {
   A11yImpact,
   A11yNode,
@@ -9,6 +15,9 @@ import type {
   AuditResult,
   BudgetRule,
   Check,
+  PageExpectation,
+  ProbeBudgetSet,
+  ProbeResult,
   PulseConfig,
   Severity,
   Status,
@@ -363,6 +372,139 @@ function evaluateA11y(current: AuditResult, baseline: AuditResult | null, config
   return checks;
 }
 
+function normalizedUrl(value: string): string {
+  try {
+    return new URL(value).href;
+  } catch {
+    return value;
+  }
+}
+
+function pathOf(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The intended-page guard. A signed-out audit of a gated route follows the
+ * sign-in redirect and can look perfectly green, so when a target declares
+ * expectations the final URL, main-document status and body text are checked
+ * explicitly. Each mismatch is listed in the check reason so the failure
+ * says which page was actually audited.
+ */
+export function evaluateIntendedPage(current: AuditResult, expect: PageExpectation): Check {
+  const failures: string[] = [];
+  const finalUrl = current.finalUrl ?? current.url;
+  const finalPath = pathOf(finalUrl);
+
+  if (expect.finalUrl !== undefined && normalizedUrl(finalUrl) !== normalizedUrl(expect.finalUrl)) {
+    failures.push(`expected final URL ${expect.finalUrl}, got ${finalUrl}`);
+  }
+  if (expect.finalPath !== undefined && finalPath !== expect.finalPath) {
+    failures.push(`expected final path ${expect.finalPath}, got ${finalPath ?? finalUrl}`);
+  }
+  if (expect.notFinalPath !== undefined && finalPath === expect.notFinalPath) {
+    failures.push(
+      `final path is ${expect.notFinalPath} (looks like a sign-in redirect; the intended page was not audited)`,
+    );
+  }
+  if (expect.textIncludes !== undefined) {
+    if (current.contentMatched === undefined) {
+      failures.push(`body text was not checked for "${expect.textIncludes}"`);
+    } else if (!current.contentMatched) {
+      failures.push(
+        `body text does not include "${expect.textIncludes}"${current.documentTitle ? ` (title: ${current.documentTitle})` : ''}`,
+      );
+    }
+  }
+  if (expect.status !== undefined) {
+    if (current.mainDocumentStatus === undefined) {
+      failures.push('main-document status was not reported');
+    } else if (!expectedStatus(current.mainDocumentStatus, expect.status)) {
+      const wanted = Array.isArray(expect.status) ? expect.status.join(', ') : String(expect.status);
+      failures.push(`expected main-document status ${wanted}, got ${current.mainDocumentStatus}`);
+    }
+  }
+
+  return {
+    metric: 'intendedPage',
+    label: 'Intended page',
+    value: failures.length,
+    formatted:
+      failures.length === 0 ? 'ok' : `${failures.length} mismatch${failures.length === 1 ? '' : 'es'}`,
+    format: 'count',
+    max: 0,
+    status: failures.length === 0 ? 'pass' : 'fail',
+    severity: 'error',
+    reason: failures.length === 0 ? 'within budget' : failures.join('; '),
+  };
+}
+
+export function compareProbeResult(
+  current: ProbeResult,
+  baseline: ProbeResult | null,
+  budgets: ProbeBudgetSet,
+  strict?: boolean,
+): Check[] {
+  const checks: Check[] = [];
+  const present = new Set(current.presentMetrics ?? []);
+
+  for (const metric of PROBE_METRICS) {
+    const rule = budgets[metric.key];
+    if (!budgetRuleConfigured(rule)) continue;
+    const check = evaluateBudget({
+      metric: metric.key,
+      label: metric.label,
+      value: current.metrics[metric.key],
+      baselineValue: baseline?.metrics[metric.key],
+      rule,
+      format: metric.format,
+      defaultSeverity: metric.defaultSeverity,
+      strict: strict === true,
+    });
+    if (!present.has(metric.key)) {
+      // A missing milestone is not a 0 ms launch. Budgets on unmeasured
+      // metrics fail with the probe diagnosis instead of passing on zero.
+      checks.push({
+        ...check,
+        value: 0,
+        formatted: 'no data',
+        status: 'fail',
+        severity: 'error',
+        reason: current.diagnosis ?? `probe produced no data for ${metric.label}`,
+      });
+      continue;
+    }
+    checks.push(check);
+  }
+
+  // Empty probe data always fails, even with no metric budgets configured:
+  // a probe that measured nothing must never look like a green launch.
+  const hasData = present.size > 0;
+  checks.push({
+    metric: 'probeData',
+    label: 'Probe data',
+    value: hasData ? present.size : 0,
+    formatted: hasData ? `${present.size} metric${present.size === 1 ? '' : 's'}` : 'no data',
+    format: 'count',
+    max: 0,
+    baseline: baseline?.presentMetrics?.length,
+    baselineFormatted:
+      baseline?.presentMetrics !== undefined ? String(baseline.presentMetrics.length) : undefined,
+    status: hasData ? 'pass' : 'fail',
+    severity: 'error',
+    reason: hasData
+      ? 'within budget'
+      : (current.diagnosis ?? 'probe produced no trace marks; nothing was measured'),
+  });
+
+  return checks;
+}
+
 export function compareResult(
   current: AuditResult,
   baseline: AuditResult | null,
@@ -378,7 +520,10 @@ export function compareResult(
     evaluateMetric(metric, filteredCurrent, filteredBaseline, config),
   ).filter((check): check is Check => check !== null);
 
-  return [...metricChecks, ...evaluateA11y(filteredCurrent, filteredBaseline, config)];
+  const intended =
+    'expect' in config && config.expect ? [evaluateIntendedPage(filteredCurrent, config.expect)] : [];
+
+  return [...intended, ...metricChecks, ...evaluateA11y(filteredCurrent, filteredBaseline, config)];
 }
 
 export interface ApiCompareOptions {

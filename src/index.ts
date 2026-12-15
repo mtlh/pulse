@@ -7,6 +7,7 @@ export {
   PulseConfigError,
   resolveApiTargets,
   resolvePageConfig,
+  resolveProbeTargets,
   resolveTargets,
   targetUrl,
   writeConfig,
@@ -39,6 +40,16 @@ export type {
 } from './fast.js';
 export { runApiAudit, pickMedianApiSample } from './api.js';
 export {
+  diagnoseProbe,
+  metricsFromMarks,
+  parseJsonMetrics,
+  parseJsonlMarks,
+  pickMedianProbeSample,
+  presentProbeMetrics,
+  runProbeAudit,
+} from './probe.js';
+export type { TraceMark } from './probe.js';
+export {
   A11Y_METRIC_LABEL,
   API_METRICS,
   AUDIT_METRICS,
@@ -48,6 +59,10 @@ export {
   FAST_TIMING_METRICS,
   findApiMetric,
   findAuditMetric,
+  findProbeMetric,
+  PROBE_METRICS,
+  PROBE_METRIC_KEYS,
+  probeMetrics,
 } from './metrics.js';
 export type {
   ApiMetricDefinition,
@@ -56,10 +71,12 @@ export type {
   BudgetMetricKey,
   FastStrategy,
   MetricDefinition,
+  ProbeBudgetMetricKey,
+  ProbeMetricDefinition,
 } from './metrics.js';
 export { checkNotes, checkView, checkViews, countChecks, findCheck } from './checks.js';
 export type { CheckCounts, CheckNote, CheckView } from './checks.js';
-export { expandEnv, resolveAuthHeaders, resolveRequestHeaders } from './auth.js';
+export { expandEnv, resolveAuthHeaders, resolveCookieHeader, resolveRequestHeaders } from './auth.js';
 export {
   findChromeBinary,
   chromeLaunchFlags,
@@ -71,18 +88,20 @@ export type { ChromeLookup, ChromeLookupOptions, ChromeSandbox, ChromeSandboxOpt
 export { extractResult, worstImpact, isA11yImpact } from './extract.js';
 export {
   compareApiResult,
+  compareProbeResult,
   compareResult,
   countNewViolations,
   countNewViolationsByImpact,
   countViolationNodes,
   countViolationNodesByImpact,
+  evaluateIntendedPage,
   expectedStatus,
   filterIgnoredViolations,
   violationKey,
 } from './compare.js';
 export type { ApiCompareOptions } from './compare.js';
-export { apiReportEntry, buildReport, reportEntry, REPORT_VERSION } from './report.js';
-export type { ApiReportInput, ReportInput } from './report.js';
+export { apiReportEntry, buildReport, probeReportEntry, reportEntry, REPORT_VERSION } from './report.js';
+export type { ApiReportInput, ProbeReportInput, ReportInput } from './report.js';
 export {
   apiBaselineKey,
   BASELINE_VERSION,
@@ -90,14 +109,23 @@ export {
   baselinePath,
   comparableApiBaseline,
   comparableBaseline,
+  comparableProbeBaseline,
   lighthouseMajor,
   mergeBaseline,
+  probeBaselineKey,
   pruneBaseline,
   readBaseline,
   writeBaseline,
 } from './baseline.js';
 export { printReport } from './reporters/terminal.js';
-export { apiSpreadParts, apiSpreadRows, spreadParts, spreadRows } from './reporters/spread.js';
+export {
+  apiSpreadParts,
+  apiSpreadRows,
+  probeSpreadParts,
+  probeSpreadRows,
+  spreadParts,
+  spreadRows,
+} from './reporters/spread.js';
 export type { SpreadRow } from './reporters/spread.js';
 export { writeJsonReport } from './reporters/json.js';
 export { renderHtml, writeHtmlReport } from './reporters/html.js';

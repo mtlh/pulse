@@ -1,5 +1,11 @@
 import { z } from 'zod';
-import { AUDIT_METRICS, API_METRICS, type BudgetMetricKey, type UnitParser } from './metrics.js';
+import {
+  AUDIT_METRICS,
+  API_METRICS,
+  PROBE_METRICS,
+  type BudgetMetricKey,
+  type UnitParser,
+} from './metrics.js';
 import type {
   A11yBudget,
   ApiBudgetSet,
@@ -9,9 +15,12 @@ import type {
   BudgetSet,
   HttpMethod,
   PageTarget,
+  ProbeBudgetSet,
+  ProbeTarget,
   PulseConfig,
   ResolvedApiTarget,
   ResolvedPageConfig,
+  ResolvedProbeTarget,
 } from './types.js';
 import { DEFAULT_CONCURRENCY, DEFAULT_TIMEOUT_MS } from './util/defaults.js';
 import { errorMessage, isEnoent } from './util/errors.js';
@@ -96,11 +105,43 @@ const authSchema = z.discriminatedUnion('type', [
       password: z.string().min(1),
     })
     .strict(),
+  z
+    .object({
+      type: z.literal('cookie'),
+      header: z.string().min(1).optional(),
+      cookies: z
+        .array(
+          z
+            .object({
+              name: z.string().min(1),
+              value: z.string().min(1),
+            })
+            .strict(),
+        )
+        .min(1)
+        .optional(),
+    })
+    .strict()
+    .refine((auth) => auth.header !== undefined || (auth.cookies !== undefined && auth.cookies.length > 0), {
+      error: 'Cookie auth must set header or a non-empty cookies list.',
+    }),
 ]);
 
 const apiBudgetsSchema = z
   .object(metricBudgetShape(API_METRICS))
   .strict() as unknown as z.ZodType<ApiBudgetSet>;
+
+const probeBudgetsSchema = z
+  .object(metricBudgetShape(PROBE_METRICS))
+  .strict() as unknown as z.ZodType<ProbeBudgetSet>;
+
+function defaultProbeBudgets(): ProbeBudgetSet {
+  return {
+    revealed: { regression: 20, severity: 'warn' },
+    loadComplete: { regression: 20, severity: 'warn' },
+    loadingToReveal: { regression: 20, severity: 'warn' },
+  };
+}
 
 // API latency is environment-specific, so the defaults only gate regressions
 // and stay warnings until a team opts into absolute maxima.
@@ -122,6 +163,61 @@ const HTTP_METHODS = [
 ] as const satisfies readonly HttpMethod[];
 
 const statusCodeSchema = z.number().int().min(100).max(599);
+
+const pageExpectationSchema = z
+  .object({
+    finalUrl: auditUrlSchema.optional(),
+    finalPath: z.string().startsWith('/').optional(),
+    notFinalPath: z.string().startsWith('/').optional(),
+    textIncludes: z.string().min(1).optional(),
+    status: z.union([statusCodeSchema, z.array(statusCodeSchema).min(1)]).optional(),
+  })
+  .strict()
+  .refine(
+    (expect) =>
+      expect.finalUrl !== undefined ||
+      expect.finalPath !== undefined ||
+      expect.notFinalPath !== undefined ||
+      expect.textIncludes !== undefined ||
+      expect.status !== undefined,
+    { error: 'An expect block must set at least one expectation.' },
+  );
+
+const probeTraceSchema = z
+  .object({
+    format: z.enum(['jsonl', 'json']).optional(),
+    prefix: z.string().optional(),
+    eventField: z.string().min(1).optional(),
+    marks: z
+      .object({
+        windowVisible: z.string().min(1).optional(),
+        viewLoading: z.string().min(1).optional(),
+        domReady: z.string().min(1).optional(),
+        revealed: z.string().min(1).optional(),
+        loadComplete: z.string().min(1).optional(),
+        loadingToReveal: z.string().min(1).optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+
+const probeTargetSchema = z
+  .object({
+    name: z.string().min(1).optional(),
+    url: auditUrlSchema.optional(),
+    command: z.string().min(1),
+    args: z.array(z.string()).optional(),
+    env: z.record(z.string(), z.string()).optional(),
+    cwd: z.string().min(1).optional(),
+    runs: z.number().int().min(1).max(20).optional(),
+    timeoutMs: z.number().int().positive().optional(),
+    freshProfile: z.boolean().optional(),
+    trace: probeTraceSchema.optional(),
+    waitForMarks: z.array(z.string().min(1)).min(1).optional(),
+    budgets: probeBudgetsSchema.optional(),
+  })
+  .strict();
 
 const apiTargetSchema = z
   .object({
@@ -151,6 +247,7 @@ const pageTargetSchema = z
     runs: z.number().int().min(1).max(10).optional(),
     auth: authSchema.optional(),
     budgets: budgetsSchema.optional(),
+    expect: pageExpectationSchema.optional(),
   })
   .strict();
 
@@ -165,6 +262,8 @@ export const configSchema = z
     concurrency: z.number().int().min(1).max(8).default(DEFAULT_CONCURRENCY),
     urls: z.array(z.union([auditUrlSchema, pageTargetSchema])).default([]),
     budgets: budgetsSchema.default({}),
+    probe: z.array(probeTargetSchema).default([]),
+    probeBudgets: probeBudgetsSchema.default(defaultProbeBudgets),
     api: z.array(apiTargetSchema).default([]),
     apiBudgets: apiBudgetsSchema.default(defaultApiBudgets),
     report: z
@@ -175,8 +274,8 @@ export const configSchema = z
       .prefault({}),
   })
   .strict()
-  .refine((config) => config.urls.length > 0 || config.api.length > 0, {
-    error: 'Set at least one page URL or API endpoint.',
+  .refine((config) => config.urls.length > 0 || config.api.length > 0 || config.probe.length > 0, {
+    error: 'Set at least one page URL, API endpoint or probe target.',
     path: ['urls'],
   });
 
@@ -252,6 +351,18 @@ function mergeBudgets(base: BudgetSet, override?: Partial<BudgetSet>): BudgetSet
   return merged;
 }
 
+function mergeProbeBudgets(base?: ProbeBudgetSet, override?: Partial<ProbeBudgetSet>): ProbeBudgetSet {
+  const merged: ProbeBudgetSet = { ...(base ?? {}) };
+  if (!override) return merged;
+
+  for (const key of PROBE_METRICS.map((metric) => metric.key)) {
+    const rule = mergeBudgetRule(base?.[key], override[key]);
+    if (rule) merged[key] = rule;
+  }
+
+  return merged;
+}
+
 function mergeApiBudgets(base?: ApiBudgetSet, override?: Partial<ApiBudgetSet>): ApiBudgetSet {
   const merged: ApiBudgetSet = { ...(base ?? {}) };
   if (!override) return merged;
@@ -273,6 +384,7 @@ export function resolvePageConfig(config: PulseConfig, target: string | PageTarg
     preset: page.preset ?? config.preset,
     runs: page.runs ?? config.runs,
     auth: page.auth,
+    expect: page.expect,
     urls: [page.url],
     budgets: page.budgets ? mergeBudgets(config.budgets, page.budgets) : { ...config.budgets },
   };
@@ -296,6 +408,25 @@ export function resolveApiTargets(config: PulseConfig): ResolvedApiTarget[] {
     timeoutMs: target.timeoutMs ?? config.timeoutMs ?? DEFAULT_TIMEOUT_MS,
     expectStatus: target.expectStatus,
     budgets: mergeApiBudgets(config.apiBudgets, target.budgets),
+  }));
+}
+
+/** One fully resolved target per probe, in declaration order. */
+export function resolveProbeTargets(config: PulseConfig): ResolvedProbeTarget[] {
+  return (config.probe ?? []).map((target: ProbeTarget, index) => ({
+    name: target.name ?? `probe-${index + 1}`,
+    url: target.url,
+    command: target.command,
+    args: target.args ?? [],
+    env: target.env ?? {},
+    cwd: target.cwd,
+    runs: target.runs ?? config.runs,
+    retries: config.retries ?? 0,
+    timeoutMs: target.timeoutMs ?? config.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    freshProfile: target.freshProfile ?? false,
+    trace: { format: target.trace?.format ?? 'jsonl', ...target.trace },
+    waitForMarks: target.waitForMarks ?? [],
+    budgets: mergeProbeBudgets(config.probeBudgets, target.budgets),
   }));
 }
 
@@ -383,6 +514,8 @@ export function defaultConfig(urls: string[]): PulseConfig {
     warmup: 'navigate',
     concurrency: DEFAULT_CONCURRENCY,
     urls,
+    probe: [],
+    probeBudgets: defaultProbeBudgets(),
     api: [],
     budgets: {
       lcp: { max: 2500, regression: 10 },
@@ -420,6 +553,7 @@ function serializeTarget(target: string | PageTarget): string | PageTarget {
   if (target.preset !== undefined) page.preset = target.preset;
   if (target.runs !== undefined) page.runs = target.runs;
   if (target.auth !== undefined) page.auth = target.auth;
+  if (target.expect !== undefined) page.expect = target.expect;
   if (target.budgets !== undefined && Object.keys(target.budgets).length > 0) {
     page.budgets = target.budgets;
   }
@@ -428,6 +562,7 @@ function serializeTarget(target: string | PageTarget): string | PageTarget {
     page.preset !== undefined ||
     page.runs !== undefined ||
     page.auth !== undefined ||
+    page.expect !== undefined ||
     (page.budgets !== undefined && Object.keys(page.budgets).length > 0);
 
   return hasOverrides ? page : page.url;
@@ -456,6 +591,11 @@ export async function writeConfig(path: string, config: PulseConfig): Promise<vo
     ...clean,
     urls: clean.urls.map(serializeTarget),
   };
+
+  if (!clean.probe || clean.probe.length === 0) {
+    delete serializable.probe;
+    delete serializable.probeBudgets;
+  }
 
   const api = (clean.api ?? []).map(serializeApiTarget);
   if (api.length > 0) {

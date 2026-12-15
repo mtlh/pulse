@@ -24,7 +24,16 @@ export const fixtureAuth = {
   token: 'pulse-test-token',
   username: 'pulse',
   password: 'secret',
+  demoCookie: 'pulse_demo=1',
 } as const;
+
+function hasDemoCookie(request: { headers: { cookie?: string } }): boolean {
+  const header = request.headers.cookie ?? '';
+  return header
+    .split(';')
+    .map((part) => part.trim())
+    .includes(fixtureAuth.demoCookie);
+}
 
 const HERO_BYTES = 160 * 1024;
 const SCRIPT_BYTES = 220 * 1024;
@@ -62,6 +71,28 @@ function pixelSvg(): string {
 
 function heavyScript(): string {
   return `/* ${'weight-padding '.repeat(Math.ceil(SCRIPT_BYTES / 15))} */\nwindow.__pulseFixtureLoaded = true;\n`;
+}
+
+function loginHtml(): string {
+  return `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Sign in</title></head>
+<body><main><h1>Sign in to Pulse fixture</h1><p>Please sign in to continue.</p></main></body>
+</html>`;
+}
+
+function dashboardHtml(): string {
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pulse fixture dashboard</title>
+  <link rel="icon" href="data:,">
+  <style>body { margin: 0; font-family: system-ui, sans-serif; }</style>
+</head>
+<body><main><h1>Pulse fixture dashboard</h1><p>Signed-in workspace content.</p></main></body>
+</html>`;
 }
 
 function html(extraViolation: boolean): string {
@@ -123,6 +154,31 @@ export async function startFixture(): Promise<FixtureSite> {
 
   const server: Server = createServer((request, response) => {
     const pathname = new URL(request.url ?? '/', 'http://localhost').pathname;
+
+    // Cookie-gated dashboard, mirroring a signed-in app: without the demo
+    // cookie it redirects to the sign-in page, which must not look green.
+    if (pathname === '/dashboard') {
+      if (!hasDemoCookie(request)) {
+        response.writeHead(307, { location: '/login', 'cache-control': 'no-store' });
+        response.end('');
+        return;
+      }
+      response.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+      });
+      response.end(dashboardHtml());
+      return;
+    }
+
+    if (pathname === '/login') {
+      response.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+      });
+      response.end(loginHtml());
+      return;
+    }
 
     if (pathname === '/api/private') {
       if (!isAuthorized(request)) {

@@ -13,6 +13,8 @@ export type Status = 'pass' | 'fail' | 'warn';
 export type A11yImpact = 'critical' | 'serious' | 'moderate' | 'minor';
 export type HttpMethod = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS';
 export type ApiMetricKey = 'ttfb' | 'duration' | 'bytes';
+export type ProbeMetricKey =
+  'windowVisible' | 'viewLoading' | 'revealed' | 'loadComplete' | 'loadingToReveal' | 'domReady';
 
 export interface BearerAuth {
   type: 'bearer';
@@ -25,8 +27,47 @@ export interface BasicAuth {
   password: string;
 }
 
+export interface CookieSpec {
+  name: string;
+  value: string;
+}
+
+/**
+ * Cookie auth for signed-in surfaces that authenticate with a cookie rather
+ * than an `Authorization` header (for example a demo-mode or session cookie).
+ * Either a raw Cookie header value (`header: "session=…; theme=…"`) or a list
+ * of individual cookies is accepted; values support the same `${ENV_VAR}`
+ * expansion and allowlist discipline as bearer/basic auth. The resolved value
+ * is sent as a `Cookie` header and is never written to a report or baseline.
+ */
+export interface CookieAuth {
+  type: 'cookie';
+  header?: string;
+  cookies?: CookieSpec[];
+}
+
 /** Auth is resolved from the environment at run time; it is never written to a report. */
-export type AuthConfig = BearerAuth | BasicAuth;
+export type AuthConfig = BearerAuth | BasicAuth | CookieAuth;
+
+/**
+ * What the page target must actually turn out to be. Without this a gated
+ * route that redirects to a sign-in page can audit the login page and look
+ * green. Expectations are checked against the final URL Lighthouse reports,
+ * the main-document status, and (when `textIncludes` is set) the body text of
+ * one pre-run navigation in the same browser.
+ */
+export interface PageExpectation {
+  /** Exact final URL after redirects, e.g. `https://app.example.com/dashboard`. */
+  finalUrl?: string;
+  /** Exact final pathname, e.g. `/dashboard`. */
+  finalPath?: string;
+  /** Final pathname must not be this, e.g. `/login`. */
+  notFinalPath?: string;
+  /** Substring that must appear in the page's visible body text. */
+  textIncludes?: string;
+  /** Main-document HTTP status, one code or a list of codes. */
+  status?: number | number[];
+}
 
 export interface BudgetRule {
   /** Absolute ceiling. Fails when exceeded (unless it is not also a regression). */
@@ -75,12 +116,72 @@ export interface BudgetSet {
   a11y?: A11yBudget;
 }
 
+export interface ProbeBudgetSet {
+  windowVisible?: BudgetRule;
+  viewLoading?: BudgetRule;
+  domReady?: BudgetRule;
+  revealed?: BudgetRule;
+  loadComplete?: BudgetRule;
+  loadingToReveal?: BudgetRule;
+}
+
 export interface PageTarget {
   url: string;
   preset?: Preset;
   runs?: number;
   auth?: AuthConfig;
   budgets?: Partial<BudgetSet>;
+  /** Guard that the audited page is the intended page, not a sign-in redirect. */
+  expect?: PageExpectation;
+}
+
+/**
+ * How Pulse reads a probe target's trace file. The probe command writes one
+ * file per run (its path is substituted for `${PULSE_PROBE_TRACE_FILE}`);
+ * `jsonl` marks are one JSON object per line, optionally prefixed, and
+ * `marks` maps Pulse probe metrics to the trace event names that produced
+ * them. `json` expects a flat `{ metric: number }` object (or `{ metrics }`).
+ */
+export interface ProbeTraceConfig {
+  format?: 'jsonl' | 'json';
+  /** Line prefix stripped before JSON parsing, e.g. `OLANTIS-TRACE `. */
+  prefix?: string;
+  /** Field holding the event name. Defaults to `event`. */
+  eventField?: string;
+  /** Probe metric -> trace event name. `loadingToReveal` is derived. */
+  marks?: Partial<Record<ProbeMetricKey, string>>;
+}
+
+/**
+ * A generic external probe: Pulse launches `command` `runs` times, collects
+ * the trace file each run writes, and budgets the milestone timings through
+ * the same registry as pages and APIs. Electron shells are the motivating
+ * case (launch the app binary with tracing on and map its startup marks),
+ * but any command that can emit a trace file works. Reserved placeholders
+ * `${PULSE_PROBE_TRACE_FILE}`, `${PULSE_PROBE_PROFILE_DIR}` and
+ * `${PULSE_PROBE_INDEX}` are substituted in `command`, `args` and `env`
+ * before normal `${ENV_VAR}` expansion. Resolved values are never reported.
+ */
+export interface ProbeTarget {
+  /** Stable baseline identity. Defaults to `probe-<index>` when omitted. */
+  name?: string;
+  /** The URL this probe loads, reported alongside the timings. */
+  url?: string;
+  /** Executable to launch. Quote paths with spaces when using `args`. */
+  command: string;
+  args?: string[];
+  /** Extra environment for the command; values support `${ENV_VAR}` expansion. */
+  env?: Record<string, string>;
+  /** Working directory for the command. Defaults to the current directory. */
+  cwd?: string;
+  runs?: number;
+  timeoutMs?: number;
+  /** Give every run a brand-new profile directory (first-launch timings). */
+  freshProfile?: boolean;
+  trace?: ProbeTraceConfig;
+  /** Trace event name(s) that mean "this run is complete"; polling stops then. */
+  waitForMarks?: string[];
+  budgets?: Partial<ProbeBudgetSet>;
 }
 
 export interface ApiTarget {
@@ -109,8 +210,14 @@ export interface PulseConfig {
   warmup?: WarmupMode;
   /** Maximum number of page URLs audited at once. Runs for one URL stay sequential. */
   concurrency?: number;
+  /** Intended-page guard, resolved per page target (see PageTarget). */
+  expect?: PageExpectation;
   urls: (string | PageTarget)[];
   budgets: BudgetSet;
+  /** External probes (for example an Electron shell) measured via a trace file. */
+  probe?: ProbeTarget[];
+  /** Defaults for every probe target; per-target budgets deep-merge over this block. */
+  probeBudgets?: ProbeBudgetSet;
   /** Authenticated API endpoints measured with fetch instead of Lighthouse. */
   api?: ApiTarget[];
   /** Defaults for every API endpoint; per-target budgets deep-merge over this block. */
@@ -123,6 +230,24 @@ export interface PulseConfig {
 /** A page target after global preset/runs/budgets and its auth block are applied. */
 export interface ResolvedPageConfig extends PulseConfig {
   auth?: AuthConfig;
+  expect?: PageExpectation;
+}
+
+/** A probe target after global runs/timeout and budget defaults are applied. */
+export interface ResolvedProbeTarget {
+  name: string;
+  url?: string;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  cwd?: string;
+  runs: number;
+  retries: number;
+  timeoutMs: number;
+  freshProfile: boolean;
+  trace: Required<Pick<ProbeTraceConfig, 'format'>> & ProbeTraceConfig;
+  waitForMarks: string[];
+  budgets: ProbeBudgetSet;
 }
 
 /** An API target after global runs/timeout/auth and budget defaults are applied. */
@@ -216,6 +341,41 @@ export interface AuditMetrics {
   violations: number;
 }
 
+export interface ProbeMetrics {
+  /** Spawn -> window visible, ms. 0 when the mark was never seen. */
+  windowVisible: number;
+  /** Spawn -> embedded view starts loading, ms. */
+  viewLoading: number;
+  /** Spawn -> embedded view DOM ready, ms. */
+  domReady: number;
+  /** Spawn -> app content revealed, ms. */
+  revealed: number;
+  /** Spawn -> load complete, ms. */
+  loadComplete: number;
+  /** View loading -> revealed, ms (derived per sample). */
+  loadingToReveal: number;
+}
+
+export interface ProbeResult {
+  name: string;
+  /** URL the probe loads, when the target declares one. */
+  url?: string;
+  runs: number;
+  capturedAt: string;
+  /** Median of the present values per metric; missing metrics stay 0. */
+  metrics: ProbeMetrics;
+  /** One entry per measured run. */
+  samples?: ProbeMetrics[];
+  /** Metrics present in at least one sample. */
+  presentMetrics?: ProbeMetricKey[];
+  /** Trace event names seen across runs, in first-seen order. */
+  marksSeen?: string[];
+  /** Why the data is missing or thin, when it is. Always shown as a check note. */
+  diagnosis?: string;
+  /** Per-run process exit codes, when the command exited on its own. */
+  exitCodes?: (number | string | null)[];
+}
+
 export interface AuditResult {
   url: string;
   preset: Preset;
@@ -223,6 +383,14 @@ export interface AuditResult {
   capturedAt: string;
   lighthouseVersion?: string;
   chromeVersion?: string;
+  /** URL after redirects, as Lighthouse reported it. Missing on v1 baselines. */
+  finalUrl?: string;
+  /** Main-document HTTP status, when Lighthouse reported one. */
+  mainDocumentStatus?: number;
+  /** Document title from the pre-run navigation, when a text guard ran. */
+  documentTitle?: string;
+  /** Whether `expect.textIncludes` was found in the body text. */
+  contentMatched?: boolean;
   metrics: AuditMetrics;
   lcpElement?: LcpElement;
   heaviest: RequestSummary[];
@@ -265,6 +433,7 @@ export interface BaselineFile {
   version: 3;
   results: Record<string, AuditResult>;
   apiResults?: Record<string, ApiResult>;
+  probeResults?: Record<string, ProbeResult>;
 }
 
 export interface Check {
@@ -306,6 +475,14 @@ export interface ApiReportEntry {
   checks: Check[];
 }
 
+export interface ProbeReportEntry {
+  name: string;
+  url?: string;
+  result: ProbeResult;
+  baseline: ProbeResult | null;
+  checks: Check[];
+}
+
 export interface PulseReport {
   version: string;
   generatedAt: string;
@@ -315,6 +492,8 @@ export interface PulseReport {
   results: ReportEntry[];
   /** Authenticated API timings, kept separate from UI page checks. */
   apiResults?: ApiReportEntry[];
+  /** External probe timings (for example an Electron shell), kept separate. */
+  probeResults?: ProbeReportEntry[];
   failed: number;
   warned: number;
   passed: number;

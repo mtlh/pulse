@@ -1,0 +1,63 @@
+{
+  "preset": "mobile",
+  "runs": 3,
+  "urls": [
+    "https://olantis.vercel.app/",
+    {
+      "url": "https://olantis.vercel.app/dashboard",
+      "auth": {
+        "type": "cookie",
+        "cookies": [{ "name": "olantis_demo", "value": "${PULSE_OLANTIS_DEMO_VALUE}" }]
+      },
+      "expect": { "finalPath": "/dashboard", "notFinalPath": "/login", "status": 200 }
+    }
+  ],
+  "probe": [
+    {
+      "name": "olantis-electron",
+      "url": "https://olantis.vercel.app",
+      "command": "${PULSE_ELECTRON_BINARY}",
+      "args": ["."],
+      "cwd": "${PULSE_OLANTIS_ELECTRON_DIR}",
+      "env": {
+        "OLANTIS_ELECTRON_URL": "https://olantis.vercel.app",
+        "OLANTIS_STARTUP_TRACE": "1",
+        "OLANTIS_STARTUP_TRACE_FILE": "${PULSE_PROBE_TRACE_FILE}",
+        "OLANTIS_ELECTRON_PROFILE": "${PULSE_PROBE_PROFILE_DIR}"
+      },
+      "runs": 3,
+      "timeoutMs": 30000,
+      "freshProfile": true,
+      "trace": {
+        "format": "jsonl",
+        "prefix": "OLANTIS-TRACE ",
+        "marks": {
+          "windowVisible": "window:shown",
+          "viewLoading": "view:did-start-loading",
+          "domReady": "view:dom-ready",
+          "revealed": "view:revealed",
+          "loadComplete": "view:did-finish-load"
+        }
+      },
+      "waitForMarks": ["view:revealed", "view:did-finish-load"],
+      "budgets": {
+        "windowVisible": { "max": "600ms", "regression": 25, "severity": "warn" },
+        "viewLoading": { "max": "500ms", "regression": 25, "severity": "warn" },
+        "domReady": { "max": "1200ms", "regression": 25, "severity": "warn" },
+        "revealed": { "max": "1200ms", "regression": 20 },
+        "loadComplete": { "max": "1600ms", "regression": 20, "severity": "warn" },
+        "loadingToReveal": { "max": "700ms", "regression": 25, "severity": "warn" }
+      }
+    }
+  ],
+  "budgets": {
+    "lcp": { "max": "2s", "regression": 15 },
+    "fcp": { "max": "1.8s", "regression": 15 },
+    "a11y": {
+      "maxViolations": 1,
+      "maxNew": 0,
+      "maxNewByImpact": { "critical": 0, "serious": 0 }
+    }
+  },
+  "report": { "outDir": ".pulse" }
+}

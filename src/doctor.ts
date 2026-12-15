@@ -1,9 +1,16 @@
 import { mkdir } from 'node:fs/promises';
 import { resolveRequestHeaders } from './auth.js';
-import { apiBaselineKey, baselineKey, baselinePath, lighthouseMajor, readBaseline } from './baseline.js';
+import {
+  apiBaselineKey,
+  baselineKey,
+  baselinePath,
+  lighthouseMajor,
+  probeBaselineKey,
+  readBaseline,
+} from './baseline.js';
 import { findChromeBinary, chromeSandbox } from './chrome.js';
 import { expectedStatus } from './compare.js';
-import { loadConfig, resolveApiTargets, resolveTargets, targetUrl } from './config.js';
+import { loadConfig, resolveApiTargets, resolveProbeTargets, resolveTargets, targetUrl } from './config.js';
 import { LIGHTHOUSE_VERSION } from './lighthouse-version.js';
 import type { BaselineFile, PulseConfig, ResolvedApiTarget } from './types.js';
 import { errorMessage, isEnoent } from './util/errors.js';
@@ -147,9 +154,15 @@ async function inspectBaseline(path: string): Promise<{ check: DoctorCheck; base
     const baseline = await readBaseline(path);
     const uiCount = Object.keys(baseline.results).length;
     const apiCount = Object.keys(baseline.apiResults ?? {}).length;
-    const count = uiCount + apiCount;
+    const probeCount = Object.keys(baseline.probeResults ?? {}).length;
+    const count = uiCount + apiCount + probeCount;
     const version = rawVersion === 1 ? 'version 1 (migrated in memory)' : `version ${String(rawVersion)}`;
-    const breakdown = apiCount > 0 ? ` (${uiCount} URL, ${apiCount} API)` : ` (${uiCount} URL)`;
+    const parts = [
+      uiCount > 0 ? `${uiCount} URL` : null,
+      apiCount > 0 ? `${apiCount} API` : null,
+      probeCount > 0 ? `${probeCount} probe` : null,
+    ].filter(Boolean);
+    const breakdown = parts.length > 0 ? ` (${parts.join(', ')})` : '';
     return {
       check: {
         name: 'baseline',
@@ -224,6 +237,27 @@ function checkApiTargets(config: PulseConfig, baseline: BaselineFile): DoctorChe
   });
 }
 
+function checkProbeTargets(config: PulseConfig, baseline: BaselineFile): DoctorCheck[] {
+  return resolveProbeTargets(config).map((target) => {
+    const key = probeBaselineKey(target.name);
+    const name = `baseline probe ${target.name}`;
+    const entry = baseline.probeResults?.[key];
+
+    if (!entry) {
+      return { name, status: 'warn', detail: `no baseline entry for ${key}` };
+    }
+    if (entry.runs !== target.runs) {
+      return {
+        name,
+        status: 'fail',
+        detail: `entry has ${entry.runs} run${entry.runs === 1 ? '' : 's'}; config expects ${target.runs}`,
+      };
+    }
+
+    return { name, status: 'pass', detail: key };
+  });
+}
+
 export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResult> {
   const checks: DoctorCheck[] = [checkNode()];
 
@@ -239,12 +273,15 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResu
   try {
     config = await loadConfig(options.configPath ?? '.pulse.json');
     const apiCount = config.api?.length ?? 0;
+    const probeCountConfig = config.probe?.length ?? 0;
     checks.push({
       name: 'config',
       status: 'pass',
       detail: `${options.configPath ?? '.pulse.json'} (${config.urls.length} URL${
         config.urls.length === 1 ? '' : 's'
-      }${apiCount > 0 ? `, ${apiCount} API endpoint${apiCount === 1 ? '' : 's'}` : ''})`,
+      }${apiCount > 0 ? `, ${apiCount} API endpoint${apiCount === 1 ? '' : 's'}` : ''}${
+        probeCountConfig > 0 ? `, ${probeCountConfig} probe${probeCountConfig === 1 ? '' : 's'}` : ''
+      })`,
     });
   } catch (error) {
     checks.push({ name: 'config', status: 'fail', detail: errorMessage(error) });
@@ -268,6 +305,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResu
   if (config && inspected.baseline) {
     checks.push(...checkTargets(config, inspected.baseline, installedLighthouseMajor()));
     checks.push(...checkApiTargets(config, inspected.baseline));
+    checks.push(...checkProbeTargets(config, inspected.baseline));
   }
 
   if (!options.skipNetwork && config) {
