@@ -11,6 +11,25 @@
     "requests": { "max": 90, "regression": 10 },
     "a11y": { "maxViolations": 12, "maxNew": 0 }
   },
+  "actions": [
+    {
+      "name": "cli-startup",
+      "label": "CLI startup",
+      "kind": "command",
+      "command": "node",
+      "args": ["scripts/cli-bench.mjs"],
+      "runs": 1,
+      "timeoutMs": 180000,
+      "budgets": {
+        "duration": { "max": "90s", "regression": 25, "label": "CLI bench total" },
+        "versionMs": { "max": "600ms", "regression": 25, "label": "--version" },
+        "helpMs": { "max": "600ms", "regression": 25, "label": "--help" },
+        "doctorMs": { "max": "2s", "regression": 25, "label": "doctor" },
+        "importMs": { "max": "1.5s", "regression": 25, "label": "Library import" },
+        "distBytes": { "max": "30mb", "regression": 10, "format": "bytes", "label": "dist size" }
+      }
+    }
+  ],
   "report": {
     "outDir": ".pulse"
   }
