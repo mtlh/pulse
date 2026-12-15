@@ -6,13 +6,14 @@ Pulse audits a deployed URL, compares the result to your last green `main` build
 the pull request only when something got worse — with a report that names the element,
 request or axe rule responsible.
 
-> **Status: v0.2.1 is the current release.** Install/run with
-> `npx @mtlh/pulse-audit@0.2.1`. It adds baseline v3, readable config units, per-URL budgets,
-> authenticated UI/API timing checks, WSL support and the new CLI surface. Public repo:
+> **Status: v0.3.0 is the current release.** Install/run with
+> `npx @mtlh/pulse-audit@0.3.0`. It adds consumer-defined actions (UI step sequences, timed
+> shell commands and programmatic custom drivers) on top of baseline v3, readable config
+> units, per-URL budgets, authenticated UI/API timing checks, cookie auth, the
+> intended-page guard, Electron probes, WSL support and the new CLI surface. Public repo:
 > `github.com/mtlh/pulse-audit`.
 >
-> v0.2.1 is a dependency refresh: Lighthouse 13, Puppeteer 25, Zod 4 and Commander 15. It
-> requires Node >= 22.19.0, the minimum for Lighthouse 13.
+> v0.3.0 requires Node >= 22.19.0, the minimum for Lighthouse 13.
 
 ## Why another performance tool
 
@@ -32,6 +33,8 @@ and focuses on:
   the environment and separate UI/API/probe tables. A cookie-gated signed-in app (and an
   Electron shell loading it) audits like any other target — see
   [Signed-in apps and Electron](#signed-in-apps-and-electron).
+- **Consumer-defined actions** — UI step sequences, shell commands or arbitrary
+  custom drivers — benchmarked with the same medians, baselines and budgets.
 - **One self-contained HTML report** you can attach to a PR.
 - **One config file** that defines every minimum in one place.
 
@@ -39,13 +42,13 @@ and focuses on:
 
 ```bash
 # 1. Create a config, measured from the page you care about
-npx @mtlh/pulse-audit@0.2.1 init --from https://example.com
+npx @mtlh/pulse-audit@0.3.0 init --from https://example.com
 
 # 2. First run establishes the baseline
-npx @mtlh/pulse-audit@0.2.1 audit --update-baseline
+npx @mtlh/pulse-audit@0.3.0 audit --update-baseline
 
 # 3. Verify and open the report
-npx @mtlh/pulse-audit@0.2.1 audit
+npx @mtlh/pulse-audit@0.3.0 audit
 # .pulse/report.html
 ```
 
@@ -232,6 +235,43 @@ time, long main-thread tasks, console errors, and accessibility violations. A re
 failed when it returns 4xx/5xx or never finishes; redirects do not count. API results add TTFB,
 total duration, HTTP status and response body bytes. Each audit also stores one sample per
 measured run so the report can show min/median/max spread.
+
+### Consumer-defined actions
+
+Beyond URLs and API endpoints, consumers can declare **actions** — what to
+run — and Pulse owns the benchmarking around them (N runs, medians, baselines
+keyed `action::<name>`, budgets, reports, exit code). `page`, `api` and
+`probe` actions alias the pipelines above; `ui` runs declarative Puppeteer
+steps (click/fill/waitFor/…) in Chrome and times each named step; `command`
+times any shell command and harvests a JSON metric bag it writes; and
+programmatically, a `custom` action wraps any driver (Playwright Electron,
+a native binary, …) via `runCustomAction` ([docs/actions.md](docs/actions.md)):
+
+```jsonc
+{
+  "urls": [],
+  "actions": [
+    { "name": "home", "kind": "page", "url": "https://example.com/" },
+    {
+      "name": "filter-products",
+      "kind": "ui",
+      "url": "https://example.com/products",
+      "steps": [
+        { "action": "click", "selector": "[data-filter='sale']", "metric": "filterClicked" },
+        { "action": "waitForText", "text": "results", "metric": "resultsVisible" },
+      ],
+      "budgets": {
+        "duration": { "max": "2s", "regression": 20 },
+        "resultsVisible": { "max": "1s", "regression": 20, "label": "Results visible" },
+      },
+    },
+  ],
+}
+```
+
+Full example configs live in [docs/examples/](docs/examples/) (`olantis.pulse.json`
+for signed-in pages + an Electron probe, `portfolio.pulse.json` for a page
+audit + UI action + build timing).
 
 ### UI and API tables
 
@@ -507,8 +547,8 @@ version is independent of the baseline format.
 Pulse is a CLI, so it works in any runner that has Node and Chrome:
 
 ```yaml
-- run: npx @mtlh/pulse-audit@0.2.1 doctor --skip-network
-- run: npx @mtlh/pulse-audit@0.2.1 audit --runs 3 --summary "$GITHUB_STEP_SUMMARY" --github-output
+- run: npx @mtlh/pulse-audit@0.3.0 doctor --skip-network
+- run: npx @mtlh/pulse-audit@0.3.0 audit --runs 3 --summary "$GITHUB_STEP_SUMMARY" --github-output
 ```
 
 `--github-output` appends `report-path`, `failed`, `failed-count`, `warned-count` and
@@ -599,8 +639,10 @@ src/
   scheduler.ts      bounded, order-preserving concurrency
   fast.ts           opt-in axe/network pre-check and escalation rules
   api.ts            authenticated fetch timing, median of N
+  probe.ts          external command probes (for example Electron launches) via trace files
+  actions.ts        consumer-defined ui/command/custom actions, median of N metric bags
   extract.ts        LHR → the metrics Pulse cares about
-  compare.ts        budget + baseline evaluation for UI and API
+  compare.ts        budget + baseline evaluation for UI, API, probes and actions
   report.ts         report assembly
   baseline.ts       baseline read/write/migration, comparability
   format.ts         value formatting and HTML escaping

@@ -3,7 +3,7 @@ import { formatValue } from '../format.js';
 import type { Check, PulseReport, ReportEntry, RequestSummary } from '../types.js';
 import { readTextIfPresent, writeTextFile } from '../util/files.js';
 import { markdownText } from '../util/text.js';
-import { apiSpreadParts, probeSpreadParts, spreadParts } from './spread.js';
+import { actionSpreadParts, apiSpreadParts, probeSpreadParts, spreadParts } from './spread.js';
 
 const SUMMARY_START = '<!-- pulse:start -->';
 const SUMMARY_END = '<!-- pulse:end -->';
@@ -142,6 +142,24 @@ export function renderMarkdown(report: PulseReport): string {
       lines.push(...checkTable(entry.checks));
 
       const spread = spreadLine(probeSpreadParts(entry));
+      if (spread) lines.push('', spread);
+
+      lines.push(...noteLines(entry.checks));
+      lines.push('');
+    }
+  }
+
+  const actionResults = report.actionResults ?? [];
+  if (actionResults.length > 0) {
+    lines.push('## Actions', '');
+    for (const entry of actionResults) {
+      lines.push(
+        `### ${markdownText(entry.label)} (${entry.kind})${entry.url ? ` — ${markdownText(entry.url)}` : ''}`,
+        '',
+      );
+      lines.push(...checkTable(entry.checks));
+
+      const spread = spreadLine(actionSpreadParts(entry));
       if (spread) lines.push('', spread);
 
       lines.push(...noteLines(entry.checks));

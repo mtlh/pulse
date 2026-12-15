@@ -3,9 +3,17 @@ import { access, appendFile } from 'node:fs/promises';
 import { Command } from 'commander';
 import pc from 'picocolors';
 import type { DoctorCheck } from './doctor.js';
-import type { ApiReportInput, ProbeReportInput, ReportInput } from './report.js';
+import type { ActionReportInput, ApiReportInput, ProbeReportInput, ReportInput } from './report.js';
 import type { AuditProgressEvent, AuditSession, AuditTargetSpec } from './runner.js';
-import type { ApiResult, AuditResult, Preset, ProbeResult, PulseConfig, WarmupMode } from './types.js';
+import type {
+  ActionResult,
+  ApiResult,
+  AuditResult,
+  Preset,
+  ProbeResult,
+  PulseConfig,
+  WarmupMode,
+} from './types.js';
 import { DEFAULT_TIMEOUT_MS } from './util/defaults.js';
 import { errorMessage } from './util/errors.js';
 import { eventLoopDrains, flushStream } from './util/exit.js';
@@ -267,12 +275,15 @@ program
         fail?: boolean;
       },
     ) => {
+      const { runCommandAction, runUiAction } = await import('./actions.js');
       const { runApiAudit } = await import('./api.js');
       const { runProbeAudit } = await import('./probe.js');
       const {
+        actionBaselineKey,
         apiBaselineKey,
         baselineKey,
         baselinePath,
+        comparableActionBaseline,
         comparableApiBaseline,
         comparableBaseline,
         comparableProbeBaseline,
@@ -281,8 +292,14 @@ program
         readBaseline,
         writeBaseline,
       } = await import('./baseline.js');
-      const { loadConfig, resolveApiTargets, resolveProbeTargets, resolveTargets, targetUrl } =
-        await import('./config.js');
+      const {
+        loadConfig,
+        resolveActions,
+        resolveApiTargets,
+        resolveProbeTargets,
+        resolveTargets,
+        targetUrl,
+      } = await import('./config.js');
       const { buildReport } = await import('./report.js');
       const { writeHtmlReport } = await import('./reporters/html.js');
       const { writeJsonReport } = await import('./reporters/json.js');
@@ -323,12 +340,14 @@ program
       const pages = resolveTargets(config);
       const apiTargets = resolveApiTargets(config);
       const probeTargets = resolveProbeTargets(config);
+      const actionTargets = resolveActions(config);
       // An explicit CLI override is a global decision: it should win over a
       // page-level preset/runs entry too.
       if (runs !== undefined) {
         for (const page of pages) page.runs = runs;
         for (const target of apiTargets) target.runs = runs;
         for (const target of probeTargets) target.runs = runs;
+        for (const target of actionTargets) target.runs = runs;
       }
       if (preset !== undefined) for (const page of pages) page.preset = preset;
 
@@ -358,6 +377,7 @@ program
       const inputs: ReportInput[] = [];
       const apiInputs: ApiReportInput[] = [];
       const probeInputs: ProbeReportInput[] = [];
+      const actionInputs: ActionReportInput[] = [];
       const errors: { url: string; message: string }[] = [];
 
       if (useFast) {
@@ -587,11 +607,47 @@ program
         }
       }
 
-      const report = buildReport(inputs, apiInputs, probeInputs);
+      for (const target of actionTargets) {
+        const label = `${target.kind} action ${target.name}`;
+        progress(
+          `auditing ${label}${target.url ? ` (${target.url})` : ''} (${target.runs} run${
+            target.runs === 1 ? '' : 's'
+          })…`,
+        );
+
+        try {
+          const result = target.kind === 'ui' ? await runUiAction(target) : await runCommandAction(target);
+          const raw = baseline.actionResults?.[actionBaselineKey(target.name)];
+          const comparable = comparableActionBaseline(raw, result);
+          if (raw && !comparable) {
+            warn(
+              `Ignoring action baseline for ${label}: kind or measured run count changed (${raw.runs} -> ${result.runs}).`,
+            );
+          }
+
+          actionInputs.push({
+            result,
+            baseline: comparable,
+            budgets: target.budgets,
+            strict: config.strict,
+          });
+        } catch (error) {
+          errors.push({
+            url: label,
+            message: errorMessage(error),
+          });
+        }
+      }
+
+      const report = buildReport(inputs, apiInputs, probeInputs, actionInputs);
       const jsonPath = await writeJsonReport(report, config.report.outDir);
       const htmlPath = await writeHtmlReport(report, config.report.outDir);
 
-      if (!json && !quiet && inputs.length > 0) {
+      if (
+        !json &&
+        !quiet &&
+        (inputs.length > 0 || apiInputs.length > 0 || probeInputs.length > 0 || actionInputs.length > 0)
+      ) {
         printReport(report);
         console.log('');
       }
@@ -614,6 +670,7 @@ program
               inputs.map((input) => input.result),
               apiInputs.map((input) => input.result),
               probeInputs.map((input) => input.result),
+              actionInputs.map((input) => input.result),
             ),
           );
           writeInfo(`${pc.dim('baseline')} ${baselineFile}`);
@@ -688,8 +745,14 @@ baselineCommand
     const entries: [string, Partial<AuditResult>][] = Object.entries(file.results);
     const apiEntries: [string, Partial<ApiResult>][] = Object.entries(file.apiResults ?? {});
     const probeEntries: [string, Partial<ProbeResult>][] = Object.entries(file.probeResults ?? {});
+    const actionEntries: [string, Partial<ActionResult>][] = Object.entries(file.actionResults ?? {});
 
-    if (entries.length === 0 && apiEntries.length === 0 && probeEntries.length === 0) {
+    if (
+      entries.length === 0 &&
+      apiEntries.length === 0 &&
+      probeEntries.length === 0 &&
+      actionEntries.length === 0
+    ) {
       console.log(`No baseline results in ${options.baseline}.`);
       console.log('Run "pulse audit --update-baseline" to establish one.');
       return;
@@ -733,6 +796,17 @@ baselineCommand
       console.log(`  ${padRight('revealed', 12)}${revealed}`);
       console.log('');
     }
+
+    for (const [key, result] of actionEntries) {
+      const duration =
+        typeof result.metrics?.duration === 'number' ? formatValue(result.metrics.duration, 'ms') : '—';
+      console.log(pc.bold(result.name ?? key));
+      console.log(`  ${padRight('type', 12)}${result.kind ?? 'action'}`);
+      console.log(`  ${padRight('capturedAt', 12)}${result.capturedAt ?? '—'}`);
+      console.log(`  ${padRight('runs', 12)}${result.runs ?? '—'}`);
+      console.log(`  ${padRight('duration', 12)}${duration}`);
+      console.log('');
+    }
   });
 
 baselineCommand
@@ -743,6 +817,7 @@ baselineCommand
   .option('--dry-run', 'show what would be removed without writing')
   .action(async (options: { config: string; baseline?: string; dryRun?: boolean }) => {
     const {
+      actionBaselineKey,
       apiBaselineKey,
       baselineKey,
       baselinePath,
@@ -751,7 +826,7 @@ baselineCommand
       readBaseline,
       writeBaseline,
     } = await import('./baseline.js');
-    const { loadConfig, resolveApiTargets, resolveProbeTargets, resolveTargets, targetUrl } =
+    const { loadConfig, resolveActions, resolveApiTargets, resolveProbeTargets, resolveTargets, targetUrl } =
       await import('./config.js');
 
     // Load the config first: a broken config must never authorise a prune.
@@ -764,10 +839,12 @@ baselineCommand
       resolveApiTargets(config).map((target) => apiBaselineKey(target.method, target.url)),
     );
     const keepProbe = new Set(resolveProbeTargets(config).map((target) => probeBaselineKey(target.name)));
+    const keepAction = new Set(resolveActions(config).map((target) => actionBaselineKey(target.name)));
     const removed = [
       ...Object.keys(baseline.results).filter((key) => !keep.has(key)),
       ...Object.keys(baseline.apiResults ?? {}).filter((key) => !keepApi.has(key)),
       ...Object.keys(baseline.probeResults ?? {}).filter((key) => !keepProbe.has(key)),
+      ...Object.keys(baseline.actionResults ?? {}).filter((key) => !keepAction.has(key)),
     ];
 
     if (removed.length === 0) {
@@ -776,7 +853,7 @@ baselineCommand
     }
 
     if (!options.dryRun) {
-      await writeBaseline(file, pruneBaseline(baseline, keep, keepApi, keepProbe));
+      await writeBaseline(file, pruneBaseline(baseline, keep, keepApi, keepProbe, keepAction));
     }
 
     console.log(
