@@ -1,5 +1,13 @@
 import type { ValueFormat } from './format.js';
-import type { ApiMetricKey, AuditMetrics, BudgetRule, BudgetSet, Severity } from './types.js';
+import type {
+  ApiMetricKey,
+  AuditMetrics,
+  BudgetRule,
+  BudgetSet,
+  ProbeMetricKey,
+  ProbeMetrics,
+  Severity,
+} from './types.js';
 import { parseBytes, parseCount, parseDuration, parseScore } from './util/units.js';
 
 /**
@@ -223,6 +231,80 @@ export const API_METRICS = [
 
 export type ApiMetricDefinition = (typeof API_METRICS)[number];
 
+/**
+ * External-probe metrics (an Electron shell is the motivating case), in
+ * milestone order. They share the registry shape — labels, formats, parsers
+ * and budget evaluation — but they are timings from launching another
+ * process, not from a Lighthouse page load, so they live in their own list
+ * (`ProbeMetrics`) rather than in `AUDIT_METRICS`. Adding one here plus a
+ * field in `ProbeMetrics` is enough for budgets and every reporter.
+ */
+export const PROBE_METRICS = [
+  // Labels are spawn-relative (except the derived loadingToReveal), so they
+  // read as "time from launch to …" and stay inside the terminal column.
+  definition({
+    key: 'windowVisible',
+    label: '→ window visible',
+    format: 'ms',
+    defaultSeverity: 'warn',
+    parse: parseDuration,
+    fast: 'timing',
+  }),
+  definition({
+    key: 'viewLoading',
+    label: '→ view loading',
+    format: 'ms',
+    defaultSeverity: 'warn',
+    parse: parseDuration,
+    fast: 'timing',
+  }),
+  definition({
+    key: 'domReady',
+    label: '→ DOM ready',
+    format: 'ms',
+    defaultSeverity: 'warn',
+    parse: parseDuration,
+    fast: 'timing',
+  }),
+  definition({
+    key: 'revealed',
+    label: '→ app revealed',
+    format: 'ms',
+    defaultSeverity: 'error',
+    parse: parseDuration,
+    fast: 'timing',
+  }),
+  definition({
+    key: 'loadComplete',
+    label: '→ load complete',
+    format: 'ms',
+    defaultSeverity: 'warn',
+    parse: parseDuration,
+    fast: 'timing',
+  }),
+  definition({
+    key: 'loadingToReveal',
+    label: 'View loading → reveal',
+    format: 'ms',
+    defaultSeverity: 'warn',
+    parse: parseDuration,
+    fast: 'timing',
+  }),
+] as const satisfies readonly MetricDefinition<ProbeMetricKey>[];
+
+export type ProbeMetricDefinition = (typeof PROBE_METRICS)[number];
+export type ProbeBudgetMetricKey = ProbeMetricDefinition['key'];
+
+/** Every numeric probe metric, in milestone order. */
+export const PROBE_METRIC_KEYS = PROBE_METRICS.map((metric) => metric.key) as ProbeMetricKey[];
+
+/** Builds a complete probe metric set, defaulting every value to zero. */
+export function probeMetrics(overrides: Partial<ProbeMetrics> = {}): ProbeMetrics {
+  const metrics = {} as ProbeMetrics;
+  for (const key of PROBE_METRIC_KEYS) metrics[key] = 0;
+  return Object.assign(metrics, overrides);
+}
+
 /** Builds a complete page metric set, defaulting every value to zero. */
 export function auditMetrics(overrides: Partial<AuditMetrics> = {}): AuditMetrics {
   const metrics = {} as AuditMetrics;
@@ -241,4 +323,8 @@ export function findAuditMetric(key: string): AuditMetricDefinition | undefined 
 
 export function findApiMetric(key: string): ApiMetricDefinition | undefined {
   return API_METRICS.find((metric) => metric.key === key);
+}
+
+export function findProbeMetric(key: string): ProbeMetricDefinition | undefined {
+  return PROBE_METRICS.find((metric) => metric.key === key);
 }

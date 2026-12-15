@@ -36,7 +36,7 @@ describe.skipIf(!enabled || !chrome)('user flow: --fast pre-check', () => {
     expect(await readFile(baselinePath, 'utf8')).toBe(before);
 
     const report = await readReport(dir);
-    expect(report.version).toBe('4');
+    expect(report.version).toBe('5');
     expect(report.results[0].method).toBe('fast');
     expect(report.results[0].enforcedBudgets).toEqual(
       expect.arrayContaining(['a11y', 'js', 'images', 'total', 'requests']),

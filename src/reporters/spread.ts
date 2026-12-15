@@ -1,5 +1,13 @@
 import { formatRange } from '../format.js';
-import type { ApiMetricKey, ApiReportEntry, AuditMetrics, Check, ReportEntry } from '../types.js';
+import type {
+  ApiMetricKey,
+  ApiReportEntry,
+  AuditMetrics,
+  Check,
+  ProbeMetricKey,
+  ProbeReportEntry,
+  ReportEntry,
+} from '../types.js';
 import { metricSpreads, metricStat, type MetricStat } from '../util/variance.js';
 
 export interface SpreadRow {
@@ -54,4 +62,32 @@ export function spreadParts(entry: ReportEntry): string[] {
 
 export function apiSpreadParts(entry: ApiReportEntry): string[] {
   return spreadText(apiSpreadRows(entry));
+}
+
+const PROBE_SPREAD_KEYS: ProbeMetricKey[] = [
+  'windowVisible',
+  'viewLoading',
+  'domReady',
+  'revealed',
+  'loadComplete',
+  'loadingToReveal',
+];
+
+export function probeSpreadRows(entry: ProbeReportEntry): SpreadRow[] {
+  const samples = entry.result.samples;
+  if (!samples || samples.length < 2) return [];
+
+  const rows: SpreadRow[] = [];
+  for (const check of entry.checks) {
+    if (!PROBE_SPREAD_KEYS.includes(check.metric as ProbeMetricKey)) continue;
+    const key = check.metric as ProbeMetricKey;
+    const stat = metricStat(samples.map((sample) => sample[key]));
+    if (stat.max === stat.min) continue;
+    rows.push({ check, stat });
+  }
+  return rows;
+}
+
+export function probeSpreadParts(entry: ProbeReportEntry): string[] {
+  return spreadText(probeSpreadRows(entry));
 }
