@@ -12,6 +12,34 @@ to verify it.
 
 ---
 
+## CI pattern: build the branch, baseline from main (2026-12-16)
+
+Downstream T3 projects copied the old README CI snippet, which audits the production URLs in
+`.pulse.json` from the PR job — measuring the previous release, so branch regressions pass.
+`docs/ci.md` is now the canonical consumer pattern, and the README CI section points at it:
+
+- `pulse-baseline.yml` (push to `main`) builds merged main, serves it on pinned
+  `http://127.0.0.1:4173`, rewrites config origins to that origin, runs
+  `audit --update-baseline --fail-on none` (capture, not gate; audit errors still exit 2 and
+  never write a partial baseline), and uploads `baseline.json` as the `pulse-baseline`
+  artifact (90-day retention). It is the only baseline writer.
+- `pulse-pr.yml` (pull request, `contents: read`) fails fast when no successful main baseline
+  run exists, builds the PR head and serves it on the same pinned origin, downloads the
+  artifact read-only, and audits WITHOUT `--update-baseline`.
+- Production audits are demoted to a labelled post-deploy smoke check (absolute budgets only).
+  Probes/`command` actions need no rewrite (name-keyed baselines); build the branch exe in
+  both jobs and point `${PULSE_ELECTRON_BINARY}` at it, same runner OS.
+
+Known limitation, documented in ci.md: the origin rewrite only works with a pinned localhost
+origin. Per-PR preview-deployment URLs differ per run and baseline keys contain the full URL,
+so they cannot gate until Pulse grows origin-independent baselining (`--base-url` with
+canonical keys) and `--require-baseline`/`--start` (roadmap). Docs-only pass per owner
+decision (2026-12-16: artifact storage, docs first, missing baseline = hard fail); code
+enablers are a follow-up PR. Rollout to PortfolioV2/Olantis: replace their Pulse CI steps per
+the ci.md adoption checklist and prove one forced regression each.
+
+---
+
 ## Code-review cleanup — deduplication and fail-closed fixes (2026-12-16)
 
 A three-lens review (duplication, dead/untested code, concept/bug smells) produced one
