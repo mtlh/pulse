@@ -165,13 +165,13 @@ failure land in the PR.
 5. **[ ] CI surfaces:** opt-in `--pr-comment` (hidden marker, update in place, GitHub REST via
    `fetch`, no Octokit dependency), `--sarif <path>` for accessibility, and GitHub
    `::error`/`::warning` annotations for failed checks.
-6. **[~] Baseline helpers:** the documented CI pattern stores `main`'s baseline as a workflow
-   artifact and fails the PR job loudly when none exists (see [ci.md](ci.md)). A
-   `pulse baseline pull/push` CLI for artifact or branch storage remains deferred; so does
-   origin-independent baselining (`--base-url`), which the docs flag as the blocker for
-   per-PR preview-deployment URLs.
-7. **[~] CLI ergonomics:** `--json`, `--quiet`, `--fail-on warn` and `pulse doctor` shipped in
-   this tree. `--start "<cmd>"` + `--wait-for <url>` for local dev servers remains.
+6. **[x] Baseline helpers:** the documented CI pattern stores `main`'s baseline as a workflow
+   artifact; `--require-baseline` fails the PR job loudly when a target's entry is missing or
+   incomparable, and `--base-url` gives origin-independent baseline keys so preview origins
+   work (see [ci.md](ci.md)). A `pulse baseline pull/push` CLI remains unnecessary: artifact
+   download stays a workflow step.
+7. **[x] CLI ergonomics:** `--json`, `--quiet`, `--fail-on warn`, `pulse doctor` and
+   `--start "<cmd>"` + `--wait-for <url>` for local dev/preview servers all shipped.
 8. **[~] Reporting:** the cross-URL summary table and third-party section shipped in this tree.
    A "fix first" list ranked by bytes, LCP element and top axe rule remains.
 

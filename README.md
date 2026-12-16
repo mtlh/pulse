@@ -8,14 +8,17 @@ when something got worse — with a report that names the element, request or ax
 responsible. See [docs/ci.md](docs/ci.md) for the CI pattern; auditing production from a PR
 cannot work, because the branch's changes are not deployed yet.
 
-> **Status: v0.3.0 is the current release.** Install/run with
-> `npx @mtlh/pulse-audit@0.3.0`. It adds consumer-defined actions (UI step sequences, timed
-> shell commands and programmatic custom drivers) on top of baseline v3, readable config
-> units, per-URL budgets, authenticated UI/API timing checks, cookie auth, the
-> intended-page guard, Electron probes, WSL support and the new CLI surface. Public repo:
-> `github.com/mtlh/pulse-audit`.
+> **Status: v0.4.0 is the current release.** Install/run with
+> `npx @mtlh/pulse-audit@0.4.0`. It adds CI build-compare flags: `--base-url` (fetch a
+> locally built/preview origin while keeping canonical config URLs as baseline keys),
+> `--require-baseline` (fail before Chrome when a target's baseline entry is missing or
+> incomparable) and `--start` / `--wait-for` (own a local preview server's lifecycle). On
+> top of v0.3.0's consumer-defined actions (UI step sequences, timed shell commands and
+> programmatic custom drivers), baseline v3, readable config units, per-URL budgets,
+> authenticated UI/API timing checks, cookie auth, the intended-page guard, Electron probes
+> and WSL support. Public repo: `github.com/mtlh/pulse-audit`.
 >
-> v0.3.0 requires Node >= 22.19.0, the minimum for Lighthouse 13.
+> v0.4.0 requires Node >= 22.19.0, the minimum for Lighthouse 13.
 
 ## Why another performance tool
 
@@ -44,13 +47,13 @@ and focuses on:
 
 ```bash
 # 1. Create a config, measured from the page you care about
-npx @mtlh/pulse-audit@0.3.0 init --from https://example.com
+npx @mtlh/pulse-audit@0.4.0 init --from https://example.com
 
 # 2. First run establishes the baseline
-npx @mtlh/pulse-audit@0.3.0 audit --update-baseline
+npx @mtlh/pulse-audit@0.4.0 audit --update-baseline
 
 # 3. Verify and open the report
-npx @mtlh/pulse-audit@0.3.0 audit
+npx @mtlh/pulse-audit@0.4.0 audit
 # .pulse/report.html
 ```
 
@@ -491,6 +494,10 @@ pulse audit [url]           Audit and compare
       --timeout <ms>        Lighthouse maxWaitForLoad and API request timeout
       --warmup <mode>       Warm-up for page runs: navigate (default), full or none
       --concurrency <n>     Audit up to n page URLs at once (default 2, range 1-8)
+      --base-url <origin>   Fetch page/API/UI targets from this origin; keep canonical URLs as baseline keys
+      --require-baseline    Fail before auditing when any target has no comparable baseline entry
+      --start <command>     Start a local server (requires --wait-for); stopped after the audit
+      --wait-for <url>      Wait for this URL to answer 2xx before auditing (up to 60 s)
       --fast                Cheap local pre-check; escalates when it cannot prove a clean result
       --github-output       Write report-path and counts to $GITHUB_OUTPUT
       --update-baseline     Save this run as the baseline
@@ -573,12 +580,36 @@ version is independent of the baseline format.
 > [docs/ci.md](docs/ci.md) is the canonical setup, with copy-paste workflows for both jobs,
 > the Electron/exe variant, and the anti-patterns to avoid.
 
-Pulse is a CLI, so it works in any runner that has Node and Chrome. Two flags carry most CI
+Pulse is a CLI, so it works in any runner that has Node and Chrome. The CI flags carry most
 jobs:
 
 ```yaml
-- run: npx @mtlh/pulse-audit@0.3.0 audit --summary "$GITHUB_STEP_SUMMARY" --github-output
+# main: record the baseline from the merged main build
+- run: |
+    npx @mtlh/pulse-audit@0.4.0 audit \
+      --base-url http://127.0.0.1:4173 \
+      --start "npm run preview -- --host 127.0.0.1 --port 4173" \
+      --wait-for http://127.0.0.1:4173/ \
+      --update-baseline --fail-on none --summary "$GITHUB_STEP_SUMMARY"
+
+# pull requests: audit the PR build against main's baseline
+- run: |
+    npx @mtlh/pulse-audit@0.4.0 audit \
+      --base-url http://127.0.0.1:4173 \
+      --require-baseline \
+      --start "npm run preview -- --host 127.0.0.1 --port 4173" \
+      --wait-for http://127.0.0.1:4173/ \
+      --summary "$GITHUB_STEP_SUMMARY" --github-output
 ```
+
+- `--base-url` fetches the configured page/API/UI targets from the local build while keeping
+  canonical config URLs as baseline keys, so `main` and PR jobs (or preview deployments) compare
+  against each other regardless of host/port.
+- `--require-baseline` exits 2 before Chrome or any `--start` server runs when a target has no
+  comparable entry in the downloaded baseline — the PR job cannot silently degrade to absolute
+  budgets only.
+- `--start` / `--wait-for` start the local preview in a shell, wait up to 60 s for a 2xx, and
+  always stop the process tree when the audit finishes.
 
 `--github-output` appends `report-path`, `failed`, `failed-count`, `warned-count` and
 `audit-errors` to `$GITHUB_OUTPUT`, so later steps can upload the HTML report or branch on the
