@@ -6,9 +6,36 @@ to verify it.
 
 - **Repository:** `github.com/mtlh/pulse-audit`
 - **Owner:** Matthew Harvey (`github.com/mtlh`)
-- **Status:** v0.3.0 adds consumer-defined actions on top of v0.2.1 (live on npm as `@mtlh/pulse-audit`); trustworthy-gate, WSL, the dependency refresh and the performance pass are merged; npx-first, no composite action
-- **Git:** `main` pushed; release workflow publishes `v0.3.0` on merge
-- **Related portfolio:** `PortfolioV2` (separate local checkout)
+- **Status:** v0.4.0 adds CI build-compare flags (`--base-url`, `--require-baseline`, `--start`/`--wait-for`) on top of v0.3.0's consumer-defined actions; trustworthy-gate, WSL, the dependency refresh and the performance pass are merged; npx-first, no composite action
+- **Git:** `main` pushed; release workflow publishes `v0.4.0` on merge
+- **Related projects:** PortfolioV2, olantis, quartu (Pulse consumers to migrate to the CI pattern)
+
+---
+
+## CI flags for build-compare (v0.4.0, 2026-12-16)
+
+- **`--base-url <origin>`** (`audit`): pages, APIs and UI actions fetch from this bare origin
+  while results (and therefore reports and baseline keys) keep canonical config URLs. Runner
+  canonicalizes `finalUrl` redirects back to the canonical origin so `expect.finalUrl` still
+  works; fast path measurement is canonicalized too; API/UI results override `url` back. UI
+  navigate steps and `expect.finalUrl` on the action's own origin are rewritten. `src/base-url.ts`.
+- **`--require-baseline`** (`audit`): validates every resolved page/API/probe/action target has
+  a comparable baseline entry BEFORE Chrome or `--start` launches; lists missing/mismatched
+  targets and exits 2 with instructions. Cannot combine with `--update-baseline`. Treats
+  preset/run count/Lighthouse major/action kind mismatches as unusable.
+- **`--start "<cmd>"` + `--wait-for <url>`** (`audit`): `src/server.ts` spawns the shell command
+  (detached process group on POSIX, tree-kill via taskkill on Windows), polls the URL (GET,
+  redirects followed, 2xx, 250 ms interval, 60 s default), reports exit code + captured
+  stdout/stderr tail on early exit/timeout, and stops the whole tree in an outer finally even on
+  interrupt/failure. `--start` requires `--wait-for`; `--wait-for` alone supports an external
+  server. Flags parsed/validated before config load/start; server starts only after
+  `--require-baseline` passes.
+- Docs updated: `docs/ci.md` workflows now use `--base-url` + `--start` + `--wait-for` (no
+  Python config rewrite), PR job adds `--require-baseline`; README CLI section, examples README,
+  budgets/roadmap links, package version 0.4.0. Tests: `test/base-url.test.ts`,
+  `test/server.test.ts`, `test/flows/ci-local.test.ts` (no-Chrome API flows covering all flags
+  and server stop), `test/flows/ci-base-url.e2e.test.ts` (Chrome page flow proving canonical key
+  - regression caught). Verify with `npm test`, `npm run test:e2e`, lint/typecheck/format.
 
 ---
 
@@ -30,13 +57,12 @@ Downstream T3 projects copied the old README CI snippet, which audits the produc
   Probes/`command` actions need no rewrite (name-keyed baselines); build the branch exe in
   both jobs and point `${PULSE_ELECTRON_BINARY}` at it, same runner OS.
 
-Known limitation, documented in ci.md: the origin rewrite only works with a pinned localhost
-origin. Per-PR preview-deployment URLs differ per run and baseline keys contain the full URL,
-so they cannot gate until Pulse grows origin-independent baselining (`--base-url` with
-canonical keys) and `--require-baseline`/`--start` (roadmap). Docs-only pass per owner
-decision (2026-12-16: artifact storage, docs first, missing baseline = hard fail); code
-enablers are a follow-up PR. Rollout to PortfolioV2/Olantis: replace their Pulse CI steps per
-the ci.md adoption checklist and prove one forced regression each.
+The original docs-only pass described the pinned-localhost rewrite workaround; the v0.4.0 code
+PR superseded it: ci.md now uses `--base-url` (origin-independent canonical keys),
+`--require-baseline` and `--start`/`--wait-for`. Rollout to PortfolioV2, olantis (`master`
+default branch) and quartu: each has its own migration thread to replace its Pulse CI steps
+per the ci.md adoption checklist, prove one forced regression, and merge the PR into its
+default branch.
 
 ---
 
