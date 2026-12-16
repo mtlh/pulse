@@ -1,8 +1,7 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { expandEnv } from './auth.js';
 import { PROBE_METRIC_KEYS, probeMetrics } from './metrics.js';
 import type {
   ProbeMetricKey,
@@ -12,8 +11,17 @@ import type {
   ResolvedProbeTarget,
 } from './types.js';
 import { errorMessage } from './util/errors.js';
-import { isRecord } from './util/guards.js';
-import { median } from './util/median.js';
+import { assertPositiveRuns, finiteNumber, isRecord } from './util/guards.js';
+import { medianPresent, presentMetricKeys } from './util/median.js';
+import { parseMetricBag } from './util/metric-bag.js';
+import { withRetries } from './util/retry.js';
+import {
+  attachCappedCapture,
+  killTree,
+  resolveSpawnParts,
+  substitutePlaceholders,
+  waitForChildClose,
+} from './util/subprocess.js';
 
 /**
  * Generic external probes, motivated by Electron shells.
@@ -53,10 +61,6 @@ const DEFAULT_MARKS: Partial<Record<ProbeMetricKey, string>> = {
   loadComplete: 'view:did-finish-load',
 };
 
-function finiteNumber(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-}
-
 /** Parses `jsonl` trace text: one JSON mark per line, optional line prefix. */
 export function parseJsonlMarks(text: string, trace: ProbeTraceConfig = {}): TraceMark[] {
   const prefix = trace.prefix ?? '';
@@ -92,20 +96,7 @@ export function parseJsonlMarks(text: string, trace: ProbeTraceConfig = {}): Tra
 
 /** Parses a `json` trace file: `{ metric: number }` or `{ metrics: { … } }`. */
 export function parseJsonMetrics(text: string): Partial<ProbeMetrics> | undefined {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-  if (!isRecord(parsed)) return undefined;
-  const source = isRecord(parsed.metrics) ? parsed.metrics : parsed;
-  const metrics: Partial<ProbeMetrics> = {};
-  for (const key of PROBE_METRIC_KEYS) {
-    const value = finiteNumber(source[key]);
-    if (value !== undefined && value >= 0) metrics[key] = value;
-  }
-  return metrics;
+  return parseMetricBag(text, { keys: PROBE_METRIC_KEYS });
 }
 
 /**
@@ -159,15 +150,15 @@ export function metricsFromMarks(
 }
 
 export function presentProbeMetrics(samples: readonly Partial<ProbeMetrics>[]): ProbeMetricKey[] {
-  return PROBE_METRIC_KEYS.filter((key) => samples.some((sample) => sample[key] !== undefined));
+  return presentMetricKeys(samples, PROBE_METRIC_KEYS) as ProbeMetricKey[];
 }
 
 /** Median of the present values per metric; missing metrics stay 0. */
 export function pickMedianProbeSample(samples: readonly Partial<ProbeMetrics>[]): ProbeMetrics {
   const metrics = probeMetrics();
   for (const key of PROBE_METRIC_KEYS) {
-    const values = samples.flatMap((sample) => (sample[key] !== undefined ? [sample[key]] : []));
-    if (values.length > 0) metrics[key] = median(values);
+    const value = medianPresent(samples, (sample) => sample[key]);
+    if (value !== undefined) metrics[key] = value;
   }
   return metrics;
 }
@@ -186,7 +177,18 @@ export function diagnoseProbe(input: {
   traceFound: boolean;
 }): string | undefined {
   const { marksSeen, present, exitCodes, stderrTail, traceFound } = input;
-  if (present.length > 0 && marksSeen.length > 0) return undefined;
+  if (present.length > 0) {
+    // Marks were measured, but a run that then crashed is not a passing
+    // launch: an unbudgeted milestone must not hide a non-zero exit. A
+    // deliberate kill after `waitForMarks` records a null code, not a number.
+    const failed = exitCodes.filter((code) => typeof code === 'number' && code !== 0);
+    if (failed.length === 0) return undefined;
+    return (
+      `probe command exited non-zero (${failed.join(', ')}) even though marks were measured; ` +
+      'the app may have crashed before finishing loading.' +
+      (stderrTail ? ` Last output: ${stderrTail}` : '')
+    );
+  }
 
   if (!traceFound || marksSeen.length === 0) {
     return (
@@ -214,30 +216,6 @@ export function diagnoseProbe(input: {
   );
 }
 
-function substitutePlaceholders(
-  value: string,
-  substitutions: Record<string, string>,
-  env: NodeJS.ProcessEnv,
-): string {
-  let result = value;
-  for (const [name, replacement] of Object.entries(substitutions)) {
-    result = result.split(`\${${name}}`).join(replacement);
-  }
-  return expandEnv(result, env);
-}
-
-function killTree(child: ChildProcess): void {
-  if (!child.pid || child.exitCode !== null) return;
-  if (process.platform === 'win32') {
-    const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
-    killer.on('error', () => {
-      child.kill('SIGKILL');
-    });
-  } else {
-    child.kill('SIGKILL');
-  }
-}
-
 interface ProbeRunOutcome {
   metrics: Partial<ProbeMetrics>;
   present: ProbeMetricKey[];
@@ -259,12 +237,16 @@ async function launchOnce(
     PULSE_PROBE_PROFILE_DIR: profileDir,
     PULSE_PROBE_INDEX: String(runIndex),
   };
-  const command = substitutePlaceholders(target.command, substitutions, env);
-  const args = target.args.map((arg) => substitutePlaceholders(arg, substitutions, env));
-  const extraEnv: Record<string, string> = {};
-  for (const [name, value] of Object.entries(target.env)) {
-    extraEnv[name] = substitutePlaceholders(value, substitutions, env);
-  }
+  const {
+    command,
+    args,
+    env: extraEnv,
+    cwd,
+  } = resolveSpawnParts(
+    { command: target.command, args: target.args, env: target.env, cwd: target.cwd },
+    substitutions,
+    env,
+  );
 
   await writeFile(traceFile, '', 'utf8');
   const spawnAt = Date.now();
@@ -278,7 +260,6 @@ async function launchOnce(
   // turns an Electron binary into plain Node (the app never starts and the
   // trace stays empty). Drop it unless the target explicitly sets it.
   if (!('ELECTRON_RUN_AS_NODE' in extraEnv)) delete childEnv.ELECTRON_RUN_AS_NODE;
-  const cwd = target.cwd ? substitutePlaceholders(target.cwd, substitutions, env) : undefined;
   const child = spawn(command, args, {
     cwd,
     env: childEnv,
@@ -286,16 +267,7 @@ async function launchOnce(
     windowsHide: true,
   });
 
-  let stderr = '';
-  child.stderr.setEncoding('utf8');
-  child.stderr.on('data', (chunk: string) => {
-    stderr = (stderr + chunk).slice(-1000);
-  });
-  let stdout = '';
-  child.stdout.setEncoding('utf8');
-  child.stdout.on('data', (chunk: string) => {
-    stdout = (stdout + chunk).slice(-100_000);
-  });
+  const captured = attachCappedCapture(child);
 
   const readTrace = async (): Promise<{
     marks: TraceMark[];
@@ -314,20 +286,28 @@ async function launchOnce(
     }
     // Some apps can only write marks to stdout (prefixed lines land there too).
     const fileMarks = parseJsonlMarks(text, target.trace);
-    const stdoutMarks = parseJsonlMarks(stdout, target.trace);
+    const stdoutMarks = parseJsonlMarks(captured.stdout(), target.trace);
     return { marks: [...fileMarks, ...stdoutMarks], found: text.trim().length > 0 || stdoutMarks.length > 0 };
   };
 
   const outcome = await new Promise<ProbeRunOutcome>((resolve, reject) => {
     let settled = false;
     let exitCode: number | string | null = null;
+    // Set only when finish() initiates the kill (waitForMarks reached or
+    // timeout). Windows taskkill then reports exit 1 for a process we ended
+    // on purpose; that must not read as "the app crashed".
+    let deliberateKill = false;
 
-    const finish = async (): Promise<void> => {
+    const finish = async (childExitedOnItsOwn = false): Promise<void> => {
       if (settled) return;
       settled = true;
+      deliberateKill = !childExitedOnItsOwn;
       clearInterval(poll);
       clearTimeout(timer);
-      killTree(child);
+      // Kill confirmed and stdio flushed before the trace is read, so the
+      // next run cannot race a still-exiting predecessor on the profile dir.
+      await killTree(child);
+      await waitForChildClose(child);
       const { marks, jsonMetrics, found } = await readTrace().catch(
         (): Awaited<ReturnType<typeof readTrace>> => ({
           marks: [],
@@ -340,8 +320,8 @@ async function launchOnce(
         metrics,
         present,
         marksSeen: marks.map((mark) => mark.event),
-        exitCode,
-        stderrTail: stderr.trim().slice(-300) || undefined,
+        exitCode: deliberateKill ? null : exitCode,
+        stderrTail: captured.stderr().trim().slice(-300) || undefined,
         traceFound: found,
       });
     };
@@ -370,7 +350,7 @@ async function launchOnce(
     });
     child.once('exit', (code) => {
       exitCode = code;
-      void finish();
+      void finish(true);
     });
   });
 
@@ -387,9 +367,7 @@ export async function runProbeAudit(
   target: ResolvedProbeTarget,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<ProbeResult> {
-  if (!Number.isInteger(target.runs) || target.runs < 1) {
-    throw new Error(`probe runs must be a positive integer, received ${target.runs}`);
-  }
+  assertPositiveRuns(target.runs, 'probe');
 
   // Fail on an unexpandable secret or placeholder before launching anything.
   const substitutions = {
@@ -414,7 +392,12 @@ export async function runProbeAudit(
     for (let run = 0; run < target.runs; run += 1) {
       const profileDir = target.freshProfile ? path.join(sessionDir, `profile-${run}`) : persistentProfile;
       const traceFile = path.join(sessionDir, `run-${run}.trace`);
-      const outcome = await launchOnce(target, run, profileDir, traceFile, env);
+      // Retries cover launch failures (the binary could not start); a run
+      // that launched but measured nothing is data, handled by diagnosis.
+      const outcome = await withRetries(() => launchOnce(target, run, profileDir, traceFile, env), {
+        retries: target.retries,
+        describe: (error) => errorMessage(error),
+      });
       samples.push({ ...outcome.metrics, present: outcome.present });
       for (const event of outcome.marksSeen) {
         if (!marksSeen.includes(event)) marksSeen.push(event);
@@ -442,11 +425,11 @@ export async function runProbeAudit(
     runs: target.runs,
     capturedAt: new Date().toISOString(),
     metrics: pickMedianProbeSample(samples),
+    // Sparse on purpose: a metric a run never produced must not reappear as
+    // a measured 0 in spread statistics or stored samples.
     samples: samples.map((sample) => {
-      const metrics = probeMetrics();
-      for (const key of PROBE_METRIC_KEYS) {
-        if (sample[key] !== undefined) metrics[key] = sample[key];
-      }
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars -- omitted from the stored sample on purpose.
+      const { present: _present, ...metrics } = sample;
       return metrics;
     }),
     presentMetrics: present,

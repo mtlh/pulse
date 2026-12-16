@@ -41,8 +41,11 @@ function consoleErrorLine(entry: ReportEntry): string | undefined {
 function checkTable(checks: Check[]): string[] {
   const lines = ['| Check | Result | Budget | vs baseline | Status |', '| --- | ---: | ---: | ---: | --- |'];
   for (const view of checkViews(checks)) {
+    // Labels are consumer-defined (action budget `label`s) and notes embed
+    // audited-page text and probe stderr: escape both, or a `|`/newline in
+    // either breaks out of the table/bullet in the PR summary.
     lines.push(
-      `| ${view.label} | ${view.value} | ${view.budget} | ${view.deltaSummary} | ${view.statusLabel} |`,
+      `| ${markdownText(view.label)} | ${view.value} | ${view.budget} | ${view.deltaSummary} | ${view.statusLabel} |`,
     );
   }
   return lines;
@@ -50,7 +53,10 @@ function checkTable(checks: Check[]): string[] {
 
 /** Bulleted notes for checks whose status alone would hide a problem. */
 function noteLines(checks: Check[]): string[] {
-  return checkNotes(checks).flatMap((note) => ['', `- **${note.label}**: ${note.reason}`]);
+  return checkNotes(checks).flatMap((note) => [
+    '',
+    `- **${markdownText(note.label)}**: ${markdownText(note.reason)}`,
+  ]);
 }
 
 export function renderMarkdown(report: PulseReport): string {
