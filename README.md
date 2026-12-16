@@ -617,9 +617,11 @@ result. `failed` is true when any check failed or any URL could not be audited. 
 contains a newline (a report path comes from the config, which a pull request can edit) is
 written with GitHub's delimiter syntax, so it cannot forge or replace another output.
 
-Auditing the deployed site still has a place — as a post-deploy **smoke check** on absolute
-budgets, labelled as such. It is not the PR gate. Use `pulse baseline prune` when a URL
-leaves the config.
+CI does not audit deployed production: the PR gate and the main baseline compare local
+production builds in the same environment, and each main run can report its delta against the
+previous main baseline. If you need a deployed-site check, keep it as a separate post-deploy
+release check with its own production baseline (see [docs/ci.md](docs/ci.md)); it is not the PR
+gate. Use `pulse baseline prune` when a URL leaves the config.
 
 ## Releasing
 
