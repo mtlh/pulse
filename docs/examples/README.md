@@ -11,16 +11,19 @@ Both files name deployed production URLs, because that is what you audit locally
 Pulse and what a post-deploy smoke check audits (see [../ci.md](../ci.md#production-is-a-smoke-check-not-the-gate)).
 
 Do **not** wire either file into a pull-request job as-is. A PR gate must audit the branch's
-own build: build the branch, serve it on a pinned localhost origin, rewrite the config origins
-to that origin, and compare against a baseline captured from the merged `main` build the same
-way. [../ci.md](../ci.md) has the two workflows (`pulse-baseline.yml` on `main`,
-`pulse-pr.yml` on pull requests) and the origin-rewrite snippet both jobs share.
+own build: build the branch, start the production preview, and run `pulse audit` with
+`--base-url` pointing at the local server while the committed config keeps its canonical URLs.
+`--require-baseline` fails the job if `main`'s baseline artifact has no comparable entry for a
+target. [../ci.md](../ci.md) has the two workflows (`pulse-baseline.yml` on `main`,
+`pulse-pr.yml` on pull requests) that do this.
 
 Target-kind notes:
 
-- **Page/UI/API targets** are keyed by full URL in the baseline, so the rewritten origin must
-  be identical in the capture and compare jobs.
-- **Probes and `command` actions** (the Electron probe, the build timing) are keyed by name:
-  in CI, build the branch's exe/artifact in both jobs and point env vars such as
-  `PULSE_ELECTRON_BINARY` at it. If the shell loads a web URL, point that at the same pinned
-  localhost origin in both jobs.
+- **Page/UI/API targets** honour `--base-url`: the origin used for the audit moves to the local
+  server, while baseline keys and reports keep the canonical config URLs. The base URL must be a
+  bare origin (`http://127.0.0.1:4173`), not a page path.
+- **Probes and `command` actions** (the Electron probe, the build timing) are keyed by name: in
+  CI, build the branch's exe/artifact in both jobs and point env vars such as
+  `PULSE_ELECTRON_BINARY` at it. If the shell loads a web URL, point that at the same preview
+  origin in both jobs (for example `"env": { "OLANTIS_ELECTRON_URL": "${PULSE_BASE_URL}" }`
+  when the workflow exports `PULSE_BASE_URL`).
