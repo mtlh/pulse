@@ -27,7 +27,7 @@ import type {
   ResolvedPageConfig,
   ResolvedProbeTarget,
 } from './types.js';
-import { DEFAULT_CONCURRENCY, DEFAULT_TIMEOUT_MS } from './util/defaults.js';
+import { DEFAULT_CONCURRENCY, DEFAULT_RETRIES, DEFAULT_TIMEOUT_MS } from './util/defaults.js';
 import { errorMessage, isEnoent } from './util/errors.js';
 import { readJsonFile, writeJsonFile } from './util/files.js';
 
@@ -53,10 +53,17 @@ function loadConfigSchemaSync(): ConfigSchema {
 
 function loadConfigSchema(): Promise<ConfigSchema> {
   if (cachedConfigSchema) return Promise.resolve(cachedConfigSchema);
-  pendingConfigSchema ??= import('zod').then((zodModule) => {
-    cachedConfigSchema = buildConfigSchema(zodModule);
-    return cachedConfigSchema;
-  });
+  // A rejected load must not poison a long-lived process: clear the cache so
+  // the next caller retries the import instead of re-throwing the old failure.
+  pendingConfigSchema ??= import('zod')
+    .then((zodModule) => {
+      cachedConfigSchema = buildConfigSchema(zodModule);
+      return cachedConfigSchema;
+    })
+    .catch((error: unknown) => {
+      pendingConfigSchema = undefined;
+      throw error;
+    });
   return pendingConfigSchema;
 }
 
@@ -148,16 +155,27 @@ function mergeA11yBudget(base?: A11yBudget, override?: A11yBudget): A11yBudget |
   return merged;
 }
 
-function mergeBudgets(base: BudgetSet, override?: Partial<BudgetSet>): BudgetSet {
-  const merged: BudgetSet = { ...base };
-  if (!override) return merged;
-
-  for (const key of METRIC_KEYS) {
-    const rule = mergeBudgetRule(base[key], override[key]);
+/** Merges one registry's budget rules; the shapes differ, the deep-merge does not. */
+function mergeMetricBudgets<B extends object>(
+  base: B | undefined,
+  override: Partial<B> | undefined,
+  keys: readonly string[],
+): B {
+  const merged = { ...(base ?? {}) } as Record<string, BudgetRule | undefined>;
+  const baseRules = (base ?? {}) as Record<string, BudgetRule | undefined>;
+  const overrideRules = (override ?? {}) as Record<string, BudgetRule | undefined>;
+  if (!override) return merged as B;
+  for (const key of keys) {
+    const rule = mergeBudgetRule(baseRules[key], overrideRules[key]);
     if (rule) merged[key] = rule;
   }
+  return merged as B;
+}
 
-  if (override.a11y !== undefined) {
+function mergeBudgets(base: BudgetSet, override?: Partial<BudgetSet>): BudgetSet {
+  const merged = mergeMetricBudgets(base, override, METRIC_KEYS);
+
+  if (override?.a11y !== undefined) {
     const a11y = mergeA11yBudget(base.a11y, override.a11y);
     if (a11y) merged.a11y = a11y;
   }
@@ -166,27 +184,19 @@ function mergeBudgets(base: BudgetSet, override?: Partial<BudgetSet>): BudgetSet
 }
 
 function mergeProbeBudgets(base?: ProbeBudgetSet, override?: Partial<ProbeBudgetSet>): ProbeBudgetSet {
-  const merged: ProbeBudgetSet = { ...(base ?? {}) };
-  if (!override) return merged;
-
-  for (const key of PROBE_METRICS.map((metric) => metric.key)) {
-    const rule = mergeBudgetRule(base?.[key], override[key]);
-    if (rule) merged[key] = rule;
-  }
-
-  return merged;
+  return mergeMetricBudgets(
+    base,
+    override,
+    PROBE_METRICS.map((metric) => metric.key),
+  );
 }
 
 function mergeApiBudgets(base?: ApiBudgetSet, override?: Partial<ApiBudgetSet>): ApiBudgetSet {
-  const merged: ApiBudgetSet = { ...(base ?? {}) };
-  if (!override) return merged;
-
-  for (const key of API_METRICS.map((metric) => metric.key)) {
-    const rule = mergeBudgetRule(base?.[key], override[key]);
-    if (rule) merged[key] = rule;
-  }
-
-  return merged;
+  return mergeMetricBudgets(
+    base,
+    override,
+    API_METRICS.map((metric) => metric.key),
+  );
 }
 
 /** Apply one URL's page-level overrides on top of the global config. */
@@ -197,8 +207,10 @@ export function resolvePageConfig(config: PulseConfig, target: string | PageTarg
     ...config,
     preset: page.preset ?? config.preset,
     runs: page.runs ?? config.runs,
+    timeoutMs: page.timeoutMs ?? config.timeoutMs,
     auth: page.auth,
-    expect: page.expect,
+    // A page-level guard replaces the global one; without either, no guard.
+    expect: page.expect ?? config.expect,
     urls: [page.url],
     budgets: page.budgets ? mergeBudgets(config.budgets, page.budgets) : { ...config.budgets },
   };
@@ -209,14 +221,9 @@ function mergeActionBudgets(base: ActionBudgetSet | undefined, override?: Action
   if (!override) return merged;
 
   for (const [key, rule] of Object.entries(override)) {
+    // mergeBudgetRule's definedEntries spread already carries label/format.
     const mergedRule = mergeBudgetRule(base?.[key], rule);
-    if (mergedRule) {
-      merged[key] = {
-        ...mergedRule,
-        ...(rule.label !== undefined ? { label: rule.label } : {}),
-        ...(rule.format !== undefined ? { format: rule.format } : {}),
-      };
-    }
+    if (mergedRule) merged[key] = mergedRule;
   }
   return merged;
 }
@@ -234,6 +241,7 @@ export function resolveTargets(config: PulseConfig): ResolvedPageConfig[] {
         url: action.url,
         preset: action.preset,
         runs: action.runs,
+        timeoutMs: action.timeoutMs,
         auth: action.auth,
         expect: action.expect,
         budgets: action.budgets,
@@ -269,7 +277,7 @@ export function resolveApiTargets(config: PulseConfig): ResolvedApiTarget[] {
     body: target.body,
     auth: target.auth,
     runs: target.runs ?? config.runs,
-    retries: config.retries ?? 1,
+    retries: config.retries ?? DEFAULT_RETRIES,
     timeoutMs: target.timeoutMs ?? config.timeoutMs ?? DEFAULT_TIMEOUT_MS,
     expectStatus: target.expectStatus,
     budgets: mergeApiBudgets(config.apiBudgets, target.budgets),
@@ -305,7 +313,7 @@ export function resolveProbeTargets(config: PulseConfig): ResolvedProbeTarget[] 
     env: target.env ?? {},
     cwd: target.cwd,
     runs: target.runs ?? config.runs,
-    retries: config.retries ?? 0,
+    retries: config.retries ?? DEFAULT_RETRIES,
     timeoutMs: target.timeoutMs ?? config.timeoutMs ?? DEFAULT_TIMEOUT_MS,
     freshProfile: target.freshProfile ?? false,
     trace: { format: target.trace?.format ?? 'jsonl', ...target.trace },
@@ -335,7 +343,7 @@ export function resolveActions(config: PulseConfig): ResolvedAction[] {
         args: [],
         env: {},
         runs: action.runs ?? config.runs,
-        retries: config.retries ?? 1,
+        retries: config.retries ?? DEFAULT_RETRIES,
         timeoutMs: action.timeoutMs ?? config.timeoutMs ?? DEFAULT_TIMEOUT_MS,
         budgets: mergeActionBudgets(config.actionBudgets, action.budgets),
       });
@@ -349,7 +357,7 @@ export function resolveActions(config: PulseConfig): ResolvedAction[] {
         env: action.env ?? {},
         cwd: action.cwd,
         runs: action.runs ?? config.runs,
-        retries: config.retries ?? 1,
+        retries: config.retries ?? DEFAULT_RETRIES,
         timeoutMs: action.timeoutMs ?? config.timeoutMs ?? DEFAULT_TIMEOUT_MS,
         budgets: mergeActionBudgets(config.actionBudgets, action.budgets),
       });
@@ -482,6 +490,7 @@ function serializeTarget(target: string | PageTarget): string | PageTarget {
   const page: PageTarget = { url: target.url };
   if (target.preset !== undefined) page.preset = target.preset;
   if (target.runs !== undefined) page.runs = target.runs;
+  if (target.timeoutMs !== undefined) page.timeoutMs = target.timeoutMs;
   if (target.auth !== undefined) page.auth = target.auth;
   if (target.expect !== undefined) page.expect = target.expect;
   if (target.budgets !== undefined && Object.keys(target.budgets).length > 0) {
@@ -491,6 +500,7 @@ function serializeTarget(target: string | PageTarget): string | PageTarget {
   const hasOverrides =
     page.preset !== undefined ||
     page.runs !== undefined ||
+    page.timeoutMs !== undefined ||
     page.auth !== undefined ||
     page.expect !== undefined ||
     (page.budgets !== undefined && Object.keys(page.budgets).length > 0);

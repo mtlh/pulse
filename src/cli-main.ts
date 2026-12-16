@@ -13,7 +13,8 @@ import type {
   PulseConfig,
   WarmupMode,
 } from './types.js';
-import { DEFAULT_TIMEOUT_MS } from './util/defaults.js';
+import { PRESETS } from './types.js';
+import { DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS } from './util/defaults.js';
 import { errorMessage } from './util/errors.js';
 import { eventLoopDrains, flushStream } from './util/exit.js';
 import { formatGithubOutputs } from './util/github.js';
@@ -49,8 +50,13 @@ function baselineEntry<T>(record: Record<string, T>, key: string): T | undefined
 
 function parseInteger(value: string | undefined, flag: string, min: number, max: number): number | undefined {
   if (value === undefined) return undefined;
+  // Digits only: Number('') is 0 and Number('0x10') is 16, neither of which
+  // is what a user typing an empty or hex flag value meant.
+  if (!/^\d+$/.test(value)) {
+    throw new Error(`${flag} must be an integer between ${min} and ${max}`);
+  }
   const parsed = Number(value);
-  if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
+  if (parsed < min || parsed > max) {
     throw new Error(`${flag} must be an integer between ${min} and ${max}`);
   }
   return parsed;
@@ -65,7 +71,7 @@ function parseRetries(value: string | undefined): number | undefined {
 }
 
 function parseTimeout(value: string | undefined): number | undefined {
-  return parseInteger(value, '--timeout', 1, 3_600_000);
+  return parseInteger(value, '--timeout', 1, MAX_TIMEOUT_MS);
 }
 
 function parseConcurrency(value: string | undefined): number | undefined {
@@ -74,10 +80,10 @@ function parseConcurrency(value: string | undefined): number | undefined {
 
 function parsePreset(value: string | undefined): Preset | undefined {
   if (value === undefined) return undefined;
-  if (value !== 'mobile' && value !== 'desktop') {
+  if (!(PRESETS as readonly string[]).includes(value)) {
     throw new Error('--preset must be "mobile" or "desktop"');
   }
-  return value;
+  return value as Preset;
 }
 
 function parseWarmup(value: string | undefined): WarmupMode | undefined {
@@ -159,6 +165,11 @@ program
 
     for (const url of list) assertHttpUrl(url);
     if (options.from) assertHttpUrl(options.from);
+    if (options.from && urls.length > 0) {
+      // Budgets would be measured from --from but written against the
+      // positional URLs; refuse the combination instead of mislabelling them.
+      throw new Error('Use either positional URLs or --from, not both.');
+    }
 
     const { budgetsFromResult, configSchema, defaultConfig, writeConfig } = await import('./config.js');
     const { formatValue } = await import('./format.js');
@@ -283,6 +294,7 @@ program
         {
           actionBaselineKey,
           apiBaselineKey,
+          baselineEntryCount,
           baselineKey,
           baselinePath,
           comparableActionBaseline,
@@ -343,6 +355,11 @@ program
           (target) => (typeof target === 'string' ? target : target.url) === url,
         );
         config.urls = [existing ?? url];
+        // A page action for the same URL would resolve into a second audit
+        // of it (same baseline key, no shared budgets); the override wins.
+        config.actions = (config.actions ?? []).filter(
+          (action) => !(action.kind === 'page' && action.url === url),
+        );
       }
 
       const pages = resolveTargets(config);
@@ -358,6 +375,14 @@ program
         for (const target of actionTargets) target.runs = runs;
       }
       if (preset !== undefined) for (const page of pages) page.preset = preset;
+      // Like --runs, an explicit CLI timeout is a global decision and wins
+      // over per-target timeoutMs.
+      if (timeoutMs !== undefined) {
+        for (const page of pages) page.timeoutMs = timeoutMs;
+        for (const target of apiTargets) target.timeoutMs = timeoutMs;
+        for (const target of probeTargets) target.timeoutMs = timeoutMs;
+        for (const target of actionTargets) target.timeoutMs = timeoutMs;
+      }
 
       const quiet = options.quiet === true;
       const json = options.json === true;
@@ -376,7 +401,7 @@ program
       const baselineFile = options.baseline ?? baselinePath(config.report.outDir);
       const baseline = await readBaseline(baselineFile);
 
-      if (Object.keys(baseline.results).length === 0) {
+      if (baselineEntryCount(baseline) === 0) {
         warn(
           `No baseline at ${baselineFile}. Absolute budgets still apply; use --update-baseline to establish one.`,
         );
@@ -480,6 +505,7 @@ program
       });
 
       const abort = new AbortController();
+      const isInterrupted = (): boolean => abort.signal.aborted;
       let session: AuditSession | undefined;
       let outcomes: Awaited<ReturnType<typeof auditTargets>> = [];
 
@@ -517,12 +543,16 @@ program
           }
         }
       } finally {
-        process.removeListener('SIGINT', onSignal);
-        process.removeListener('SIGTERM', onSignal);
+        // The signal handlers stay registered after the page phase: an
+        // interrupt during API/probe/action targets must also stop the
+        // audit (checked between targets below) instead of dying abruptly
+        // with no report and orphaned child processes.
         if (session) await session.close();
       }
 
       if (abort.signal.aborted) {
+        process.removeListener('SIGINT', onSignal);
+        process.removeListener('SIGTERM', onSignal);
         console.error(pc.yellow('Audit interrupted; browsers closed.'));
         process.exitCode = 130;
         return;
@@ -555,6 +585,7 @@ program
       }
 
       for (const target of apiTargets) {
+        if (isInterrupted()) break;
         const label = `${target.method} ${target.url}`;
         progress(`auditing API ${label} (${target.runs} run${target.runs === 1 ? '' : 's'})…`);
 
@@ -584,6 +615,7 @@ program
       }
 
       for (const target of probeTargets) {
+        if (isInterrupted()) break;
         const label = `probe ${target.name}`;
         progress(
           `auditing probe ${target.name}${target.url ? ` (${target.url})` : ''} (${target.runs} run${
@@ -616,6 +648,7 @@ program
       }
 
       for (const target of actionTargets) {
+        if (isInterrupted()) break;
         const label = `${target.kind} action ${target.name}`;
         progress(
           `auditing ${label}${target.url ? ` (${target.url})` : ''} (${target.runs} run${
@@ -645,6 +678,14 @@ program
             message: errorMessage(error),
           });
         }
+      }
+
+      process.removeListener('SIGINT', onSignal);
+      process.removeListener('SIGTERM', onSignal);
+      if (isInterrupted()) {
+        console.error(pc.yellow('Audit interrupted; browsers closed.'));
+        process.exitCode = 130;
+        return;
       }
 
       const report = buildReport(inputs, apiInputs, probeInputs, actionInputs);
@@ -914,7 +955,7 @@ export async function runCli(): Promise<void> {
     if (isConfigError(error)) {
       console.error(pc.red(error.message));
     } else {
-      console.error(pc.red(`pulse: ${(error as Error).message}`));
+      console.error(pc.red(`pulse: ${errorMessage(error)}`));
     }
     process.exitCode = 2;
   }

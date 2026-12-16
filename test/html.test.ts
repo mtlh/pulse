@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
+import { probeMetrics } from '../src/metrics.js';
 import { renderHtml } from '../src/reporters/html.js';
 import type {
+  ActionReportEntry,
   ApiReportEntry,
   ApiResult,
   AuditMetrics,
   AuditResult,
   Check,
+  ProbeReportEntry,
   PulseReport,
   ReportEntry,
 } from '../src/types.js';
@@ -547,6 +550,49 @@ describe('renderHtml', () => {
     expect(html).toContain('Run variance');
     expect(html).toContain('100ms');
     expect(html).toContain('140ms');
+  });
+
+  it('renders probe and action run variance (probe spread over measured runs only)', () => {
+    const probe: ProbeReportEntry = {
+      name: 'electron-shell',
+      result: {
+        name: 'electron-shell',
+        runs: 3,
+        capturedAt: '2026-11-02T00:00:00.000Z',
+        metrics: probeMetrics({ revealed: 150 }),
+        samples: [{ revealed: 100 }, {}, { revealed: 200 }],
+        presentMetrics: ['revealed'],
+      },
+      baseline: null,
+      checks: [check({ metric: 'revealed', label: 'revealed', value: 150, formatted: '150ms' })],
+    };
+    const action: ActionReportEntry = {
+      name: 'build',
+      label: 'build',
+      kind: 'command',
+      result: {
+        name: 'build',
+        label: 'build',
+        kind: 'command',
+        runs: 2,
+        capturedAt: '2026-11-02T00:00:00.000Z',
+        metrics: { duration: 150 },
+        samples: [{ duration: 100 }, { duration: 200 }],
+        presentMetrics: ['duration'],
+      },
+      baseline: null,
+      checks: [check({ metric: 'duration', label: 'Duration', value: 150, formatted: '150ms' })],
+    };
+
+    const html = renderHtml(report({ results: [], probeResults: [probe], actionResults: [action] }));
+
+    expect(html).toContain('Run variance');
+    expect(html).toContain('id="probe-1"');
+    expect(html).toContain('id="action-1"');
+    expect(html).toContain('100ms');
+    expect(html).toContain('200ms');
+    // The absent middle probe run must not surface as a 0ms spread bound.
+    expect(html).not.toContain('>0ms<');
   });
 
   it('stays self-contained and under the report budget', () => {

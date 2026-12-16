@@ -43,3 +43,8 @@ export function markdownText(value: string, limit = 300): string {
   const oneLine = value.replace(CONTROL_CHARACTERS, ' ').replace(/\s+/g, ' ').trim();
   return escapeMarkdownInline(truncate(oneLine, limit));
 }
+
+/** `1 run` / `3 runs` — the one pluralisation every reporter and CLI line shares. */
+export function plural(count: number, singular: string, pluralForm?: string): string {
+  return `${count} ${count === 1 ? singular : (pluralForm ?? `${singular}s`)}`;
+}

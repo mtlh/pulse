@@ -12,6 +12,74 @@ to verify it.
 
 ---
 
+## Code-review cleanup — deduplication and fail-closed fixes (2026-12-16)
+
+A three-lens review (duplication, dead/untested code, concept/bug smells) produced one
+correctness-first cleanup pass. No public behaviour changes beyond the named fixes.
+
+Correctness:
+
+- Markdown summary escapes check labels and note reasons (`markdownText`): a
+  consumer-defined action budget label or probe stderr containing `|`/newlines/`#`
+  previously broke out of the PR-summary table.
+- Non-finite values fail closed: extraction degrades a non-numeric `transferSize` to
+  0 (never NaN), `sumRequestBytes` ignores non-finite sizes, and `evaluateBudget`
+  fails a NaN/Infinity recorded value with `no data` instead of passing.
+- Probe/command subprocesses settle on child `close` (stdio flushed) and await the
+  tree-kill, so trailing marks/metric bags cannot be lost and a retry cannot race a
+  dying predecessor. A probe run that exits non-zero on its own now gets that
+  diagnosis (our own kills record a null code and stay silent).
+- SIGINT/SIGTERM handlers now cover the whole audit (API/probe/action phases check
+  between targets), not just the page phase.
+- CLI: a positional URL override no longer double-audits a matching `page` action;
+  `init` refuses positional URLs combined with `--from`; `--timeout` wins over
+  per-target timeouts like `--runs` does; `runCli` reports non-`Error` throws via
+  `errorMessage` instead of printing `undefined`.
+- Baselines: a present-but-malformed section fails loudly; `baselineEntryCount`
+  counts all four sections (doctor previously omitted actions, and API/probe/action
+  only baselines falsely warned "No baseline"); probe samples are validated and
+  stored sparse, so absent metrics never appear as fake 0s in spreads.
+- Config: root `expect` is a real schema key inherited by page targets, per-page
+  `timeoutMs` is plumbed (page actions no longer drop it), every timeout validates
+  against `MAX_TIMEOUT_MS`, probe `retries` is implemented (launch failures) with
+  the shared `DEFAULT_RETRIES`, and a rejected lazy zod import no longer poisons
+  the cached schema promise.
+- Doctor's Node check now mirrors `engines` (>=22.19.0).
+
+Deduplication (same concepts spelled once):
+
+- New `util/subprocess.ts` (substitution, spawn-part resolution, capped capture,
+  awaited tree-kill, session dirs), `util/retry.ts` (`withRetries` for
+  page/API/action/probe loops), `util/metric-bag.ts`, `util/guards.ts`
+  (`finiteNumber`, `assertPositiveRuns`), and `util/median.ts` gained
+  `medianRepresentative`/`medianPresent`/`presentMetricKeys` — the representative
+  pick keeps its deliberate upper-median semantics.
+- `baseline.ts`: generic section helpers for normalize/comparable/merge/prune;
+  API metric keys derive from the new `API_METRIC_KEYS` registry export.
+- `compare.ts`: one violation-key traversal behind all four counters,
+  `severityStatus`, `missingDataCheck`, `dataPresenceCheck`, and one
+  `intendedPageFailures` shared by the page compare path and UI actions.
+- `config.ts`/`config-schema.ts`: one `mergeMetricBudgets`, shared
+  severity/preset/timeout/runs schema fragments, `PRESETS`/`HTTP_METHODS` as the
+  single runtime lists in `types.ts`; `ActionKind` is now actually used
+  (`GenericActionKind`).
+- Reporters: one `spreadRowsFor` traversal and one HTML `varianceTable`/bar/URL
+  label helpers; `AUDIT_METRIC_KEYS`/`isA11yImpact` have single canonical paths.
+
+Tests: +47. New `test/api-surface.test.ts` snapshots all 163 runtime exports of
+`src/index.ts` (previously nothing imported the entry point), `test/util.test.ts`
+covers guards/median/retry/units/metric-bag/files/requests/text, and
+`test/spread.test.ts` covers all four spread kinds directly. Targeted cases added
+for probe baselines, doctor probe/action checks, Markdown injection, NaN budgets
+and extraction, probe crashes, HTML/summary probe+action variance, config
+timeout/expect plumbing, Chrome Linux candidates, and invalid CLI flags.
+
+Verification: `npm run typecheck`, `npm run lint`, `npm run format:check`,
+`npm test` (394 passed, 21 skipped), `npm run test:e2e` (33 passed), and
+`node dist/cli.js audit -c .pulse-self.json` green.
+
+---
+
 ## Consumer-defined actions (v0.3.0)
 
 Consumers declare _what_ to run; Pulse owns N runs, retries, per-run timeouts, per-metric

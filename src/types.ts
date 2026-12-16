@@ -1,4 +1,6 @@
-export type Preset = 'mobile' | 'desktop';
+/** The one preset list: validation, baselines and the CLI all read it. */
+export const PRESETS = ['mobile', 'desktop'] as const;
+export type Preset = (typeof PRESETS)[number];
 /**
  * How to warm the browser before the measured runs:
  * - `navigate` loads the page once in a plain Chrome tab (default, cheapest),
@@ -11,7 +13,9 @@ export type AuditMethod = 'lighthouse' | 'fast';
 export type Severity = 'error' | 'warn';
 export type Status = 'pass' | 'fail' | 'warn';
 export type A11yImpact = 'critical' | 'serious' | 'moderate' | 'minor';
-export type HttpMethod = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS';
+/** The one HTTP method list: validation, baselines and the schema all read it. */
+export const HTTP_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] as const;
+export type HttpMethod = (typeof HTTP_METHODS)[number];
 export type ApiMetricKey = 'ttfb' | 'duration' | 'bytes';
 export type ProbeMetricKey =
   'windowVisible' | 'viewLoading' | 'revealed' | 'loadComplete' | 'loadingToReveal' | 'domReady';
@@ -129,6 +133,7 @@ export interface PageTarget {
   url: string;
   preset?: Preset;
   runs?: number;
+  timeoutMs?: number;
   auth?: AuthConfig;
   budgets?: Partial<BudgetSet>;
   /** Guard that the audited page is the intended page, not a sign-in redirect. */
@@ -211,6 +216,8 @@ export interface ApiTarget {
  * does not ship, such as Playwright's Electron launcher.
  */
 export type ActionKind = 'page' | 'api' | 'probe' | 'ui' | 'command' | 'custom';
+/** The generic kinds that produce a metric bag (the rest alias the page/api/probe pipelines). */
+export type GenericActionKind = Extract<ActionKind, 'ui' | 'command' | 'custom'>;
 
 /** Output format for a generic action metric, mirroring `ValueFormat`. */
 export type ActionValueFormat = 'ms' | 'score' | 'bytes' | 'count';
@@ -318,7 +325,7 @@ export type ConfigAction = PageAction | ApiAction | ProbeAction | UiAction | Com
 export interface ResolvedAction {
   name: string;
   label: string;
-  kind: 'ui' | 'command' | 'custom';
+  kind: GenericActionKind;
   url?: string;
   preset?: Preset;
   auth?: AuthConfig;
@@ -340,7 +347,7 @@ export type ActionMetrics = Record<string, number>;
 export interface ActionResult {
   name: string;
   label: string;
-  kind: 'ui' | 'command' | 'custom';
+  kind: GenericActionKind;
   /** URL the action started from, when it has one. */
   url?: string;
   runs: number;
@@ -531,8 +538,8 @@ export interface ProbeResult {
   capturedAt: string;
   /** Median of the present values per metric; missing metrics stay 0. */
   metrics: ProbeMetrics;
-  /** One entry per measured run. */
-  samples?: ProbeMetrics[];
+  /** One entry per measured run; only metrics measured in that run are set. */
+  samples?: Partial<ProbeMetrics>[];
   /** Metrics present in at least one sample. */
   presentMetrics?: ProbeMetricKey[];
   /** Trace event names seen across runs, in first-seen order. */
@@ -655,7 +662,7 @@ export interface ProbeReportEntry {
 export interface ActionReportEntry {
   name: string;
   label: string;
-  kind: 'ui' | 'command' | 'custom';
+  kind: GenericActionKind;
   url?: string;
   result: ActionResult;
   baseline: ActionResult | null;

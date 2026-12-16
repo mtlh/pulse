@@ -73,6 +73,14 @@ describe('compareResult', () => {
     expect(checks.every((candidate) => candidate.status === 'pass')).toBe(true);
   });
 
+  it('fails closed on a non-finite recorded value instead of passing on NaN comparisons', () => {
+    const checks = compareResult(withMetrics({ lcp: Number.NaN }), result(), config());
+    const lcp = check(checks, 'lcp');
+    expect(lcp.status).toBe('fail');
+    expect(lcp.formatted).toBe('no data');
+    expect(lcp.reason).toContain('not a finite number');
+  });
+
   it('fails an absolute breach when there is no baseline', () => {
     const current = withMetrics({ lcp: 4000 });
     const lcp = check(compareResult(current, null, config()), 'lcp');

@@ -353,6 +353,19 @@ describe('extractResult', () => {
     expect(result.failedRequestDetails?.[2]?.failed).toBe(true);
   });
 
+  it('degrades a non-numeric transferSize to 0 instead of poisoning byte totals with NaN', () => {
+    const raw = lhr();
+    raw.audits['network-requests'].details.items = [
+      { url: 'https://example.com/a.js', resourceType: 'Script', transferSize: 'lots', finished: true },
+      { url: 'https://example.com/b.js', resourceType: 'Script', transferSize: 100, finished: true },
+    ];
+
+    const result = extractResult(raw, 'https://example.com/', 'mobile', 3);
+
+    expect(result.metrics.js).toBe(100);
+    expect(result.heaviest.every((request) => Number.isFinite(request.bytes))).toBe(true);
+  });
+
   it('keeps the first 10 failed requests in the detail list', () => {
     const raw = lhr();
     raw.audits['network-requests'].details.items = Array.from({ length: 12 }, (_, index) => ({

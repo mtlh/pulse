@@ -1,4 +1,5 @@
-import { PROBE_METRIC_KEYS } from './metrics.js';
+import { API_METRIC_KEYS, AUDIT_METRIC_KEYS, PROBE_METRIC_KEYS } from './metrics.js';
+import { HTTP_METHODS, PRESETS } from './types.js';
 import type {
   A11yViolation,
   ActionResult,
@@ -13,12 +14,9 @@ import type {
 import { IMPACT_ORDER, isA11yImpact } from './util/a11y.js';
 import { isEnoent } from './util/errors.js';
 import { readJsonFile, writeJsonFile } from './util/files.js';
-import { isRecord } from './util/guards.js';
-import { AUDIT_METRIC_KEYS } from './util/variance.js';
+import { finiteNumber as finiteNumberValue, isRecord } from './util/guards.js';
 
 export const BASELINE_VERSION = 3 as const;
-
-const HTTP_METHODS: readonly HttpMethod[] = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
 
 interface BaselineContext {
   path: string;
@@ -33,11 +31,32 @@ function invalid(context: BaselineContext, detail: string): never {
 }
 
 function finiteNumber(value: unknown, context: BaselineContext, field: string): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return invalid(context, `${field} must be a finite number`);
+  const parsed = finiteNumberValue(value);
+  if (parsed === undefined) return invalid(context, `${field} must be a finite number`);
+  if (parsed < 0) return invalid(context, `${field} must not be negative`);
+  return parsed;
+}
+
+/** The `runs` contract for a stored entry; `allowZero` is only the v1 legacy path. */
+function positiveRuns(value: unknown, context: BaselineContext, allowZero = false): number {
+  const runs = finiteNumber(value, context, 'runs');
+  if (!Number.isInteger(runs) || runs < 0 || (runs === 0 && !allowZero)) {
+    return invalid(context, 'runs must be a positive integer');
   }
-  if (value < 0) return invalid(context, `${field} must not be negative`);
-  return value;
+  return runs;
+}
+
+function assertPresentMetrics(
+  value: unknown,
+  context: BaselineContext,
+  allowed: (key: string) => boolean,
+  message: string,
+): void {
+  if (value === undefined) return;
+  if (!Array.isArray(value)) return invalid(context, 'presentMetrics must be an array');
+  for (const key of value as unknown[]) {
+    if (typeof key !== 'string' || !allowed(key)) return invalid(context, message);
+  }
 }
 
 function requiredText(value: unknown, context: BaselineContext, field: string): string {
@@ -124,14 +143,11 @@ function normalizeAuditResult(
   if (!isRecord(value)) return invalid(context, 'entry must be an object');
 
   const preset = value.preset;
-  if (preset !== 'mobile' && preset !== 'desktop') {
-    return invalid(context, 'preset must be "mobile" or "desktop"');
+  if (!PRESETS.includes(preset as Preset)) {
+    return invalid(context, `preset must be one of ${PRESETS.join(', ')}`);
   }
 
-  const runs = value.runs === undefined && legacy ? 0 : finiteNumber(value.runs, context, 'runs');
-  if (!Number.isInteger(runs) || runs < 0 || (runs === 0 && !legacy)) {
-    return invalid(context, 'runs must be a positive integer');
-  }
+  const runs = value.runs === undefined && legacy ? 0 : positiveRuns(value.runs, context, legacy);
 
   requiredText(value.url, context, 'url');
   if (value.capturedAt !== undefined) requiredText(value.capturedAt, context, 'capturedAt');
@@ -162,14 +178,12 @@ function normalizeApiResult(value: unknown, context: BaselineContext): ApiResult
     return invalid(context, `method must be one of ${HTTP_METHODS.join(', ')}`);
   }
 
-  const runs = finiteNumber(value.runs, context, 'runs');
-  if (!Number.isInteger(runs) || runs < 1) return invalid(context, 'runs must be a positive integer');
+  positiveRuns(value.runs, context);
 
   if (!isRecord(value.metrics)) return invalid(context, 'metrics must be an object');
-  finiteNumber(value.metrics.ttfb, context, 'metrics.ttfb');
-  finiteNumber(value.metrics.duration, context, 'metrics.duration');
-  finiteNumber(value.metrics.bytes, context, 'metrics.bytes');
-  finiteNumber(value.metrics.status, context, 'metrics.status');
+  for (const key of [...API_METRIC_KEYS, 'status']) {
+    finiteNumber(value.metrics[key], context, `metrics.${key}`);
+  }
 
   requiredText(value.url, context, 'url');
   if (value.capturedAt !== undefined) requiredText(value.capturedAt, context, 'capturedAt');
@@ -182,8 +196,7 @@ function normalizeApiResult(value: unknown, context: BaselineContext): ApiResult
 function normalizeProbeResult(value: unknown, context: BaselineContext): ProbeResult {
   if (!isRecord(value)) return invalid(context, 'probe entry must be an object');
 
-  const runs = finiteNumber(value.runs, context, 'runs');
-  if (!Number.isInteger(runs) || runs < 1) return invalid(context, 'runs must be a positive integer');
+  positiveRuns(value.runs, context);
 
   if (!isRecord(value.metrics)) return invalid(context, 'metrics must be an object');
   for (const key of PROBE_METRIC_KEYS) {
@@ -193,13 +206,20 @@ function normalizeProbeResult(value: unknown, context: BaselineContext): ProbeRe
   requiredText(value.name, context, 'name');
   if (value.url !== undefined) requiredText(value.url, context, 'url');
   if (value.capturedAt !== undefined) requiredText(value.capturedAt, context, 'capturedAt');
-  if (value.presentMetrics !== undefined) {
-    if (!Array.isArray(value.presentMetrics)) return invalid(context, 'presentMetrics must be an array');
-    for (const key of value.presentMetrics as unknown[]) {
-      if (typeof key !== 'string' || !(PROBE_METRIC_KEYS as string[]).includes(key)) {
-        return invalid(context, `presentMetrics must only contain probe metric keys`);
+  assertPresentMetrics(
+    value.presentMetrics,
+    context,
+    (key) => (PROBE_METRIC_KEYS as string[]).includes(key),
+    'presentMetrics must only contain probe metric keys',
+  );
+  if (value.samples !== undefined) {
+    if (!Array.isArray(value.samples)) return invalid(context, 'samples must be an array');
+    value.samples.forEach((sample: unknown, index: number) => {
+      if (!isRecord(sample)) return invalid(context, `samples[${index}] must be an object`);
+      for (const key of PROBE_METRIC_KEYS) {
+        if (sample[key] !== undefined) finiteNumber(sample[key], context, `samples[${index}].${key}`);
       }
-    }
+    });
   }
 
   const result = value as unknown as ProbeResult;
@@ -219,8 +239,7 @@ function assertActionBag(value: unknown, context: BaselineContext, field: string
 function normalizeActionResult(value: unknown, context: BaselineContext): ActionResult {
   if (!isRecord(value)) return invalid(context, 'action entry must be an object');
 
-  const runs = finiteNumber(value.runs, context, 'runs');
-  if (!Number.isInteger(runs) || runs < 1) return invalid(context, 'runs must be a positive integer');
+  positiveRuns(value.runs, context);
 
   if (typeof value.kind !== 'string' || !ACTION_KINDS.includes(value.kind)) {
     return invalid(context, `kind must be one of ${ACTION_KINDS.join(', ')}`);
@@ -233,12 +252,7 @@ function normalizeActionResult(value: unknown, context: BaselineContext): Action
   if (value.url !== undefined) requiredText(value.url, context, 'url');
   if (value.capturedAt !== undefined) requiredText(value.capturedAt, context, 'capturedAt');
   if (value.diagnosis !== undefined) requiredText(value.diagnosis, context, 'diagnosis');
-  if (value.presentMetrics !== undefined) {
-    if (!Array.isArray(value.presentMetrics)) return invalid(context, 'presentMetrics must be an array');
-    for (const key of value.presentMetrics as unknown[]) {
-      if (typeof key !== 'string') return invalid(context, 'presentMetrics must only contain strings');
-    }
-  }
+  assertPresentMetrics(value.presentMetrics, context, () => true, 'presentMetrics must only contain strings');
   if (value.samples !== undefined) {
     if (!Array.isArray(value.samples)) return invalid(context, 'samples must be an array');
     value.samples.forEach((sample: unknown, index: number) => {
@@ -253,39 +267,38 @@ function normalizeActionResult(value: unknown, context: BaselineContext): Action
   return result;
 }
 
-function normalizeActionResults(
+/** Runs one kind's normaliser over a whole baseline section, keyed by entry. */
+function normalizeRecord<T>(
   results: Record<string, unknown>,
   path: string,
-): Record<string, ActionResult> {
-  const normalized: Record<string, ActionResult> = {};
+  normalize: (value: unknown, context: BaselineContext) => T,
+): Record<string, T> {
+  const normalized: Record<string, T> = {};
   for (const [key, value] of Object.entries(results)) {
-    normalized[key] = normalizeActionResult(value, { path, key });
+    normalized[key] = normalize(value, { path, key });
   }
   return normalized;
 }
 
-function normalizeProbeResults(results: Record<string, unknown>, path: string): Record<string, ProbeResult> {
-  const normalized: Record<string, ProbeResult> = {};
-  for (const [key, value] of Object.entries(results)) {
-    normalized[key] = normalizeProbeResult(value, { path, key });
-  }
-  return normalized;
-}
+const normalizeResults = (results: Record<string, unknown>, path: string): Record<string, AuditResult> =>
+  normalizeRecord(results, path, (value, context) => normalizeAuditResult(value, context));
+const normalizeApiResults = (results: Record<string, unknown>, path: string): Record<string, ApiResult> =>
+  normalizeRecord(results, path, normalizeApiResult);
+const normalizeProbeResults = (results: Record<string, unknown>, path: string): Record<string, ProbeResult> =>
+  normalizeRecord(results, path, normalizeProbeResult);
+const normalizeActionResults = (
+  results: Record<string, unknown>,
+  path: string,
+): Record<string, ActionResult> => normalizeRecord(results, path, normalizeActionResult);
 
-function normalizeResults(results: Record<string, unknown>, path: string): Record<string, AuditResult> {
-  const normalized: Record<string, AuditResult> = {};
-  for (const [key, value] of Object.entries(results)) {
-    normalized[key] = normalizeAuditResult(value, { path, key });
-  }
-  return normalized;
-}
-
-function normalizeApiResults(results: Record<string, unknown>, path: string): Record<string, ApiResult> {
-  const normalized: Record<string, ApiResult> = {};
-  for (const [key, value] of Object.entries(results)) {
-    normalized[key] = normalizeApiResult(value, { path, key });
-  }
-  return normalized;
+/** Total stored entries across every section — the one count doctor and the CLI warning share. */
+export function baselineEntryCount(file: BaselineFile): number {
+  return (
+    Object.keys(file.results).length +
+    Object.keys(file.apiResults ?? {}).length +
+    Object.keys(file.probeResults ?? {}).length +
+    Object.keys(file.actionResults ?? {}).length
+  );
 }
 
 export function baselinePath(outDir: string): string {
@@ -352,12 +365,26 @@ export function parseBaseline(parsed: unknown, path: string): BaselineFile {
     };
   }
   if (parsed.version === 3) {
+    // A present-but-malformed section fails loudly; only a missing one is empty.
+    const section = <T>(
+      field: string,
+      normalize: (results: Record<string, unknown>, path: string) => Record<string, T>,
+    ): Record<string, T> => {
+      if (parsed[field] === undefined) return {};
+      if (!isRecord(parsed[field])) {
+        throw new Error(
+          `Invalid baseline at ${path}: ${field} must be an object. ` +
+            'Delete the entry or re-run "pulse audit --update-baseline".',
+        );
+      }
+      return normalize(parsed[field], path);
+    };
     return {
       version: BASELINE_VERSION,
       results: normalizeResults(parsed.results, path),
-      apiResults: isRecord(parsed.apiResults) ? normalizeApiResults(parsed.apiResults, path) : {},
-      probeResults: isRecord(parsed.probeResults) ? normalizeProbeResults(parsed.probeResults, path) : {},
-      actionResults: isRecord(parsed.actionResults) ? normalizeActionResults(parsed.actionResults, path) : {},
+      apiResults: section('apiResults', normalizeApiResults),
+      probeResults: section('probeResults', normalizeProbeResults),
+      actionResults: section('actionResults', normalizeActionResults),
     };
   }
 
@@ -378,12 +405,9 @@ export async function readBaseline(path: string): Promise<BaselineFile> {
 
 export async function writeBaseline(path: string, file: BaselineFile): Promise<void> {
   const next: BaselineFile = { version: BASELINE_VERSION, results: file.results };
-  if (file.apiResults && Object.keys(file.apiResults).length > 0) {
-    next.apiResults = file.apiResults;
-  }
-  if (file.probeResults && Object.keys(file.probeResults).length > 0) {
-    next.probeResults = file.probeResults;
-  }
+  // Empty sections are omitted so a page-only baseline stays one section long.
+  if (file.apiResults && Object.keys(file.apiResults).length > 0) next.apiResults = file.apiResults;
+  if (file.probeResults && Object.keys(file.probeResults).length > 0) next.probeResults = file.probeResults;
   if (file.actionResults && Object.keys(file.actionResults).length > 0) {
     next.actionResults = file.actionResults;
   }
@@ -423,11 +447,19 @@ export function comparableBaseline(
  * An API baseline is comparable only when the method and measured run count
  * match. Status and size are reported but do not participate in comparability.
  */
-export function comparableApiBaseline(baseline: ApiResult | undefined, current: ApiResult): ApiResult | null {
+/** The shared comparable shape: present, and every `same` field agrees (runs always). */
+function comparableBy<T extends { runs: number }>(
+  baseline: T | undefined,
+  current: T,
+  same: (baseline: T, current: T) => boolean = () => true,
+): T | null {
   if (!baseline) return null;
-  if (baseline.method !== current.method) return null;
   if (baseline.runs !== current.runs) return null;
-  return baseline;
+  return same(baseline, current) ? baseline : null;
+}
+
+export function comparableApiBaseline(baseline: ApiResult | undefined, current: ApiResult): ApiResult | null {
+  return comparableBy(baseline, current, (b, c) => b.method === c.method);
 }
 
 /** An action baseline is comparable only when the name, kind and run count match. */
@@ -435,22 +467,39 @@ export function comparableActionBaseline(
   baseline: ActionResult | undefined,
   current: ActionResult,
 ): ActionResult | null {
-  if (!baseline) return null;
-  if (baseline.name !== current.name) return null;
-  if (baseline.kind !== current.kind) return null;
-  if (baseline.runs !== current.runs) return null;
-  return baseline;
+  return comparableBy(baseline, current, (b, c) => b.name === c.name && b.kind === c.kind);
 }
 
-/** A probe baseline is comparable only when the measured run count matches. */
+/** A probe baseline is comparable only when the name and measured run count match. */
 export function comparableProbeBaseline(
   baseline: ProbeResult | undefined,
   current: ProbeResult,
 ): ProbeResult | null {
-  if (!baseline) return null;
-  if (baseline.name !== current.name) return null;
-  if (baseline.runs !== current.runs) return null;
-  return baseline;
+  return comparableBy(baseline, current, (b, c) => b.name === c.name);
+}
+
+/** Merge `incoming` results into a copy of one baseline section, keyed by `keyOf`. */
+function mergeSection<T>(
+  existing: Record<string, T> | undefined,
+  incoming: readonly T[],
+  keyOf: (result: T) => string,
+): Record<string, T> {
+  const merged = { ...(existing ?? {}) };
+  for (const result of incoming) merged[keyOf(result)] = result;
+  return merged;
+}
+
+/** Keep only `keep` keys of a section (all of them when `keep` is omitted), or undefined when empty. */
+function pruneSection<T>(
+  existing: Record<string, T> | undefined,
+  keep?: Set<string>,
+): Record<string, T> | undefined {
+  if (!existing) return undefined;
+  const kept: Record<string, T> = {};
+  for (const [key, result] of Object.entries(existing)) {
+    if (!keep || keep.has(key)) kept[key] = result;
+  }
+  return Object.keys(kept).length > 0 ? kept : undefined;
 }
 
 export function mergeBaseline(
@@ -460,27 +509,20 @@ export function mergeBaseline(
   probeResults: ProbeResult[] = [],
   actionResults: ActionResult[] = [],
 ): BaselineFile {
-  const next: BaselineFile = { version: BASELINE_VERSION, results: { ...file.results } };
-  for (const result of results) {
-    next.results[baselineKey(result.preset, result.url)] = result;
-  }
+  const next: BaselineFile = {
+    version: BASELINE_VERSION,
+    results: mergeSection(file.results, results, (result) => baselineKey(result.preset, result.url)),
+  };
 
-  const api = { ...(file.apiResults ?? {}) };
-  for (const result of apiResults) {
-    api[apiBaselineKey(result.method, result.url)] = result;
-  }
+  const api = mergeSection(file.apiResults, apiResults, (result) =>
+    apiBaselineKey(result.method, result.url),
+  );
   if (Object.keys(api).length > 0) next.apiResults = api;
 
-  const probes = { ...(file.probeResults ?? {}) };
-  for (const result of probeResults) {
-    probes[probeBaselineKey(result.name)] = result;
-  }
+  const probes = mergeSection(file.probeResults, probeResults, (result) => probeBaselineKey(result.name));
   if (Object.keys(probes).length > 0) next.probeResults = probes;
 
-  const actions = { ...(file.actionResults ?? {}) };
-  for (const result of actionResults) {
-    actions[actionBaselineKey(result.name)] = result;
-  }
+  const actions = mergeSection(file.actionResults, actionResults, (result) => actionBaselineKey(result.name));
   if (Object.keys(actions).length > 0) next.actionResults = actions;
 
   return next;
@@ -498,33 +540,16 @@ export function pruneBaseline(
   keepProbeKeys?: Set<string>,
   keepActionKeys?: Set<string>,
 ): BaselineFile {
-  const results: Record<string, AuditResult> = {};
-  for (const [key, result] of Object.entries(file.results)) {
-    if (keepKeys.has(key)) results[key] = result;
-  }
-
-  const next: BaselineFile = { version: BASELINE_VERSION, results };
-  if (file.apiResults) {
-    const apiResults: Record<string, ApiResult> = {};
-    for (const [key, result] of Object.entries(file.apiResults)) {
-      if (!keepApiKeys || keepApiKeys.has(key)) apiResults[key] = result;
-    }
-    if (Object.keys(apiResults).length > 0) next.apiResults = apiResults;
-  }
-  if (file.probeResults) {
-    const probeResults: Record<string, ProbeResult> = {};
-    for (const [key, result] of Object.entries(file.probeResults)) {
-      if (!keepProbeKeys || keepProbeKeys.has(key)) probeResults[key] = result;
-    }
-    if (Object.keys(probeResults).length > 0) next.probeResults = probeResults;
-  }
-  if (file.actionResults) {
-    const actionResults: Record<string, ActionResult> = {};
-    for (const [key, result] of Object.entries(file.actionResults)) {
-      if (!keepActionKeys || keepActionKeys.has(key)) actionResults[key] = result;
-    }
-    if (Object.keys(actionResults).length > 0) next.actionResults = actionResults;
-  }
+  const next: BaselineFile = {
+    version: BASELINE_VERSION,
+    results: pruneSection(file.results, keepKeys) ?? {},
+  };
+  const apiResults = pruneSection(file.apiResults, keepApiKeys);
+  if (apiResults) next.apiResults = apiResults;
+  const probeResults = pruneSection(file.probeResults, keepProbeKeys);
+  if (probeResults) next.probeResults = probeResults;
+  const actionResults = pruneSection(file.actionResults, keepActionKeys);
+  if (actionResults) next.actionResults = actionResults;
 
   return next;
 }

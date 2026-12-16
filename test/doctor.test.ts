@@ -224,6 +224,61 @@ describe('doctor', () => {
     expect(result.ok).toBe(false);
   });
 
+  it('checks probe and action baselines, and counts action entries in the baseline total', async () => {
+    const dir = await workspace();
+    const configPath = await writeConfig(dir, {
+      probe: [{ name: 'shell', command: 'echo', runs: 2 }],
+      actions: [{ kind: 'command', name: 'build', command: 'echo', runs: 1 }],
+    });
+    const baselinePath = path.join(dir, '.pulse/baseline.json');
+    await mkdir(path.dirname(baselinePath), { recursive: true });
+    await writeFile(
+      baselinePath,
+      JSON.stringify({
+        version: 3,
+        results: {},
+        apiResults: {},
+        probeResults: {
+          'probe::shell': {
+            name: 'shell',
+            runs: 5,
+            capturedAt: '2026-11-02T00:00:00.000Z',
+            metrics: {
+              windowVisible: 0,
+              viewLoading: 0,
+              domReady: 0,
+              revealed: 400,
+              loadComplete: 0,
+              loadingToReveal: 0,
+            },
+          },
+        },
+        actionResults: {
+          'action::build': {
+            name: 'build',
+            label: 'build',
+            kind: 'command',
+            runs: 1,
+            capturedAt: '2026-11-02T00:00:00.000Z',
+            metrics: { duration: 100 },
+          },
+        },
+      }),
+      'utf8',
+    );
+
+    const result = await runDoctor({ configPath, baselinePath, skipNetwork: true });
+
+    const probe = result.checks.find((check) => check.name === 'baseline probe shell');
+    expect(probe?.status).toBe('fail');
+    expect(probe?.detail).toContain('5 runs');
+    const action = result.checks.find((check) => check.name === 'baseline action build');
+    expect(action?.status).toBe('pass');
+    const baselineCheck = result.checks.find((check) => check.name === 'baseline');
+    expect(baselineCheck?.detail).toContain('2 entries');
+    expect(baselineCheck?.detail).toContain('1 action');
+  });
+
   it('fails a baseline captured with a different Lighthouse major', async () => {
     const dir = await workspace();
     const configPath = await writeConfig(dir);
