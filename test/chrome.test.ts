@@ -1,9 +1,11 @@
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   chromeLaunchFlags,
   chromeSandbox,
   findChromeBinary,
   isWsl,
+  linuxChromeCandidates,
   type ChromeLookupOptions,
   type ChromeSandboxOptions,
 } from '../src/chrome.js';
@@ -22,6 +24,21 @@ function options(overrides: Partial<ChromeLookupOptions> = {}): ChromeLookupOpti
 function sandboxOptions(overrides: Partial<ChromeSandboxOptions> = {}): ChromeSandboxOptions {
   return { ...options(), uid: 1000, ...overrides };
 }
+
+describe('linuxChromeCandidates', () => {
+  it('lists system, snap and flatpak locations in probe order', () => {
+    expect(linuxChromeCandidates('/home/tester')).toEqual([
+      '/usr/bin/google-chrome-stable',
+      '/usr/bin/google-chrome',
+      '/usr/bin/chromium',
+      '/usr/bin/chromium-browser',
+      '/snap/bin/chromium',
+      '/opt/google/chrome/chrome',
+      '/var/lib/flatpak/exports/bin/com.google.Chrome',
+      join('/home/tester', '.local/share/flatpak/exports/bin/com.google.Chrome'),
+    ]);
+  });
+});
 
 describe('isWsl', () => {
   it('detects WSL from the environment', () => {

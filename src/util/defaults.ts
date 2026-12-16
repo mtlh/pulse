@@ -20,3 +20,13 @@ export const WARMUP_TIMEOUT_MS = 10_000;
  * because typical CI runners expose fewer cores than the benchmark host.
  */
 export const DEFAULT_CONCURRENCY = 2;
+
+/** Extra attempts after a failed run, shared by every target kind. */
+export const DEFAULT_RETRIES = 1;
+
+/**
+ * The largest timeout any config, CLI flag or library call may set. Node
+ * timers overflow past 2^31-1 ms (firing at 1 ms instead), so every timeout
+ * surface validates against this one bound.
+ */
+export const MAX_TIMEOUT_MS = 3_600_000;

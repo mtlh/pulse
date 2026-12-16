@@ -1,14 +1,23 @@
-import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { spawn } from 'node:child_process';
+import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { expandEnv, resolveAuthHeaders } from './auth.js';
 import { findChromeBinary } from './chrome.js';
+import { intendedPageFailures } from './compare.js';
 import { launchChromeWithFallback, type ChromeInstance } from './runner.js';
-import type { ActionMetrics, ActionResult, PageExpectation, ResolvedAction, UiStep } from './types.js';
+import type { ActionMetrics, ActionResult, ResolvedAction, UiStep } from './types.js';
 import { errorMessage } from './util/errors.js';
-import { isRecord } from './util/guards.js';
-import { median } from './util/median.js';
+import { assertPositiveRuns, isNonNegativeFinite } from './util/guards.js';
+import { medianPresent, presentMetricKeys } from './util/median.js';
+import { parseMetricBag } from './util/metric-bag.js';
+import { withRetries } from './util/retry.js';
+import {
+  attachCappedCapture,
+  killTree,
+  resolveSpawnParts,
+  waitForChildClose,
+  withSessionDir,
+} from './util/subprocess.js';
 
 /**
  * Consumer-defined actions (`ui`, `command`, and programmatic `custom`).
@@ -50,7 +59,7 @@ const DEFAULT_CUSTOM_TIMEOUT_MS = 30_000;
 function sanitizeMetrics(raw: ActionMetrics, name: string): ActionMetrics {
   const metrics: ActionMetrics = {};
   for (const [key, value] of Object.entries(raw)) {
-    if (!Number.isFinite(value) || value < 0) {
+    if (!isNonNegativeFinite(value)) {
       throw new Error(`action "${name}" returned invalid metric "${key}": must be a finite number >= 0`);
     }
     metrics[key] = value;
@@ -60,20 +69,15 @@ function sanitizeMetrics(raw: ActionMetrics, name: string): ActionMetrics {
 
 /** Metric keys present in at least one sample, in first-seen order. */
 export function presentActionMetrics(samples: readonly ActionMetrics[]): string[] {
-  const present: string[] = [];
-  for (const sample of samples) {
-    for (const key of Object.keys(sample)) {
-      if (!present.includes(key)) present.push(key);
-    }
-  }
-  return present;
+  return presentMetricKeys(samples);
 }
 
 /** Median of the present values per metric; metrics missing from a sample do not count as 0. */
 export function medianActionMetrics(samples: readonly ActionMetrics[]): ActionMetrics {
   const metrics: ActionMetrics = {};
   for (const key of presentActionMetrics(samples)) {
-    metrics[key] = median(samples.flatMap((sample) => (Object.hasOwn(sample, key) ? [sample[key]] : [])));
+    const value = medianPresent(samples, (sample) => (Object.hasOwn(sample, key) ? sample[key] : undefined));
+    if (value !== undefined) metrics[key] = value;
   }
   return metrics;
 }
@@ -84,20 +88,7 @@ export function medianActionMetrics(samples: readonly ActionMetrics[]): ActionMe
  * when the text is not a JSON object with at least one usable metric.
  */
 export function parseActionMetricBag(text: string): ActionMetrics | undefined {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-  if (!isRecord(parsed)) return undefined;
-
-  const source = isRecord(parsed.metrics) ? parsed.metrics : parsed;
-  const metrics: ActionMetrics = {};
-  for (const [key, value] of Object.entries(source)) {
-    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) metrics[key] = value;
-  }
-  return Object.keys(metrics).length > 0 ? metrics : undefined;
+  return parseMetricBag(text, { requireAny: true });
 }
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
@@ -131,32 +122,26 @@ interface BenchmarkSpec {
  * throws, so the caller reports an audit error rather than a fast fake result.
  */
 async function benchmarkAction(spec: BenchmarkSpec): Promise<ActionResult> {
-  if (!Number.isInteger(spec.runs) || spec.runs < 1) {
-    throw new Error(`action "${spec.name}" runs must be a positive integer, received ${spec.runs}`);
-  }
+  assertPositiveRuns(spec.runs, `action "${spec.name}"`);
 
   const samples: ActionMetrics[] = [];
   for (let runIndex = 0; runIndex < spec.runs; runIndex += 1) {
-    let lastError: unknown;
-    let sample: ActionMetrics | undefined;
-    for (let attempt = 0; attempt <= spec.retries; attempt += 1) {
-      try {
-        const raw = await withTimeout(
-          spec.execute(runIndex, attempt),
-          spec.timeoutMs,
-          `action "${spec.name}" run ${runIndex + 1}`,
-        );
-        sample = sanitizeMetrics(raw, spec.name);
-        break;
-      } catch (error) {
-        lastError = error;
-      }
-    }
-    if (!sample) {
-      throw new Error(
-        `action "${spec.name}" failed on run ${runIndex + 1} after ${spec.retries + 1} attempt(s): ${errorMessage(lastError)}`,
-      );
-    }
+    const sample = await withRetries(
+      async (attempt) =>
+        sanitizeMetrics(
+          await withTimeout(
+            spec.execute(runIndex, attempt),
+            spec.timeoutMs,
+            `action "${spec.name}" run ${runIndex + 1}`,
+          ),
+          spec.name,
+        ),
+      {
+        retries: spec.retries,
+        describe: (error, attempts) =>
+          `action "${spec.name}" failed on run ${runIndex + 1} after ${attempts} attempt(s): ${errorMessage(error)}`,
+      },
+    );
     samples.push(sample);
   }
 
@@ -268,48 +253,25 @@ function viewportFor(preset: ResolvedAction['preset']): { width: number; height:
   return preset === 'desktop' ? { width: 1280, height: 800 } : { width: 390, height: 844 };
 }
 
-function expectedStatusFor(status: number, expect: number | number[]): boolean {
-  return (Array.isArray(expect) ? expect : [expect]).includes(status);
-}
-
 async function assertUiExpectation(
   target: ResolvedAction,
   page: UiPage,
   mainStatus: number | undefined,
 ): Promise<void> {
-  const expect: PageExpectation | undefined = target.expect;
+  const expect = target.expect;
   if (!expect) return;
 
-  const failures: string[] = [];
-  const finalUrl = page.url();
-  let finalPath: string | undefined;
-  try {
-    finalPath = new URL(finalUrl).pathname;
-  } catch {
-    finalPath = undefined;
-  }
-
-  if (expect.finalUrl !== undefined && finalUrl !== expect.finalUrl) {
-    failures.push(`expected final URL ${expect.finalUrl}, got ${finalUrl}`);
-  }
-  if (expect.finalPath !== undefined && finalPath !== expect.finalPath) {
-    failures.push(`expected final path ${expect.finalPath}, got ${finalPath ?? finalUrl}`);
-  }
-  if (expect.notFinalPath !== undefined && finalPath === expect.notFinalPath) {
-    failures.push(`final path is ${expect.notFinalPath} (looks like a sign-in redirect)`);
-  }
-  if (expect.status !== undefined) {
-    if (mainStatus === undefined) failures.push('main-document status was not reported');
-    else if (!expectedStatusFor(mainStatus, expect.status)) {
-      failures.push(`expected main-document status ${String(expect.status)}, got ${mainStatus}`);
-    }
-  }
+  // Same guard, same messages as the page compare path: text that could not
+  // be read counts as "not checked", never as a silent pass.
+  let contentMatched: boolean | undefined;
   if (expect.textIncludes !== undefined) {
-    const text = await page.evaluate(`document.body ? document.body.innerText : ''`).catch(() => '');
-    if (typeof text !== 'string' || !text.includes(expect.textIncludes)) {
-      failures.push(`body text does not include "${expect.textIncludes}"`);
-    }
+    const text = await page.evaluate(`document.body ? document.body.innerText : ''`).catch(() => undefined);
+    contentMatched = typeof text === 'string' ? text.includes(expect.textIncludes) : undefined;
   }
+  const failures = intendedPageFailures(
+    { finalUrl: page.url(), mainDocumentStatus: mainStatus, contentMatched },
+    expect,
+  );
 
   if (failures.length > 0) {
     throw new Error(`ui action "${target.name}" did not land on the intended page: ${failures.join('; ')}`);
@@ -464,28 +426,6 @@ export async function runUiAction(
 // Command actions: run a shell command, time it, harvest a JSON metric bag.
 // ---------------------------------------------------------------------------
 
-function substituteActionPlaceholders(
-  value: string,
-  substitutions: Record<string, string>,
-  env: NodeJS.ProcessEnv,
-): string {
-  let result = value;
-  for (const [name, replacement] of Object.entries(substitutions)) {
-    result = result.split(`\${${name}}`).join(replacement);
-  }
-  return expandEnv(result, env);
-}
-
-function killCommandTree(child: ChildProcess): void {
-  if (!child.pid || child.exitCode !== null) return;
-  if (process.platform === 'win32') {
-    const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
-    killer.on('error', () => child.kill('SIGKILL'));
-  } else {
-    child.kill('SIGKILL');
-  }
-}
-
 function metricBagFromStdout(stdout: string): ActionMetrics | undefined {
   const whole = parseActionMetricBag(stdout.trim());
   if (whole) return whole;
@@ -507,13 +447,16 @@ async function runCommandOnce(
     PULSE_ACTION_METRICS_FILE: metricsFile,
     PULSE_ACTION_INDEX: String(runIndex),
   };
-  const command = substituteActionPlaceholders(target.command ?? '', substitutions, env);
-  const args = target.args.map((arg) => substituteActionPlaceholders(arg, substitutions, env));
-  const extraEnv: Record<string, string> = {};
-  for (const [name, value] of Object.entries(target.env)) {
-    extraEnv[name] = substituteActionPlaceholders(value, substitutions, env);
-  }
-  const cwd = target.cwd ? substituteActionPlaceholders(target.cwd, substitutions, env) : undefined;
+  const {
+    command,
+    args,
+    env: extraEnv,
+    cwd,
+  } = resolveSpawnParts(
+    { command: target.command ?? '', args: target.args, env: target.env, cwd: target.cwd },
+    substitutions,
+    env,
+  );
 
   await writeFile(metricsFile, '', 'utf8');
   const started = performance.now();
@@ -529,21 +472,18 @@ async function runCommandOnce(
     windowsHide: true,
   });
 
-  let stdout = '';
-  let stderr = '';
-  child.stdout.setEncoding('utf8');
-  child.stdout.on('data', (chunk: string) => {
-    stdout = (stdout + chunk).slice(-100_000);
-  });
-  child.stderr.setEncoding('utf8');
-  child.stderr.on('data', (chunk: string) => {
-    stderr = (stderr + chunk).slice(-1000);
-  });
+  const captured = attachCappedCapture(child);
 
+  // Settle on `close`, not `exit`: the metric bag (file or stdout) is read
+  // right after, and `exit` can fire before the final stdio chunks land.
   const outcome = await new Promise<{ code: number | string | null }>((resolve, reject) => {
+    let exitCode: number | string | null = null;
     const timer = setTimeout(() => {
-      killCommandTree(child);
-      reject(new Error(`command action "${target.name}" timed out after ${target.timeoutMs}ms`));
+      void (async () => {
+        await killTree(child);
+        await waitForChildClose(child);
+        reject(new Error(`command action "${target.name}" timed out after ${target.timeoutMs}ms`));
+      })();
     }, target.timeoutMs);
     timer.unref();
     child.once('error', (error) => {
@@ -553,11 +493,15 @@ async function runCommandOnce(
       );
     });
     child.once('exit', (code) => {
+      exitCode = code;
+    });
+    child.once('close', () => {
       clearTimeout(timer);
-      resolve({ code });
+      resolve({ code: exitCode });
     });
   });
 
+  const stderr = captured.stderr();
   const duration = performance.now() - started;
   if (outcome.code !== 0) {
     throw new Error(
@@ -572,7 +516,7 @@ async function runCommandOnce(
   } catch {
     metrics = undefined;
   }
-  metrics ??= metricBagFromStdout(stdout);
+  metrics ??= metricBagFromStdout(captured.stdout());
 
   return { ...(metrics ?? {}), duration };
 }
@@ -582,9 +526,8 @@ export async function runCommandAction(
   target: ResolvedAction,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<ActionResult> {
-  const sessionDir = await mkdtemp(path.join(tmpdir(), 'pulse-action-'));
-  try {
-    return await benchmarkAction({
+  return withSessionDir('pulse-action-', async (sessionDir) =>
+    benchmarkAction({
       name: target.name,
       label: target.label,
       kind: 'command',
@@ -594,8 +537,6 @@ export async function runCommandAction(
       timeoutMs: target.timeoutMs,
       execute: async (runIndex) =>
         runCommandOnce(target, path.join(sessionDir, `run-${runIndex}.json`), runIndex, env),
-    });
-  } finally {
-    await rm(sessionDir, { recursive: true, force: true }).catch(() => undefined);
-  }
+    }),
+  );
 }

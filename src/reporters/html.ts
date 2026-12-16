@@ -19,10 +19,26 @@ import type {
 import { IMPACT_ORDER } from '../util/a11y.js';
 import { writeTextFile } from '../util/files.js';
 import { VERSION } from '../version.js';
-import { actionSpreadRows, apiSpreadRows, probeSpreadRows, spreadRows } from './spread.js';
+import { actionSpreadRows, apiSpreadRows, probeSpreadRows, spreadRows, type SpreadRow } from './spread.js';
 
 function statusPill(check: Check): string {
-  return `<span class="pill ${check.status}">${check.status}</span>`;
+  const status = escapeHtml(check.status);
+  return `<span class="pill ${status}">${status}</span>`;
+}
+
+/** Bar width percentage, floored so a visible-but-tiny value still shows a sliver. */
+function barPercent(value: number, max: number): number {
+  return Math.max(2, Math.round((value / max) * 100));
+}
+
+/** `hostname/path` for display, falling back to the raw value when it is not a URL. */
+function urlLabel(url: string, fallback: string = url): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.hostname}${parsed.pathname}`;
+  } catch {
+    return fallback;
+  }
 }
 
 function deltaCell(view: CheckView): string {
@@ -90,14 +106,8 @@ function requestList(requests: RequestSummary[], showThirdParty: boolean): strin
 
   return requests
     .map((request) => {
-      const width = Math.max(2, Math.round((request.bytes / max) * 100));
-      let label = request.url;
-      try {
-        const parsed = new URL(request.url);
-        label = `${parsed.hostname}${parsed.pathname}`;
-      } catch {
-        // keep the raw url
-      }
+      const width = barPercent(request.bytes, max);
+      const label = urlLabel(request.url);
       return `<li class="req">
         <div class="req-top">
           <span class="req-url" title="${escapeHtml(request.url)}">${escapeHtml(label)}</span>
@@ -141,13 +151,7 @@ function renderFailedRequests(entry: ReportEntry): string {
 
   const items = requests
     .map((request) => {
-      let label = request.url;
-      try {
-        const parsed = new URL(request.url);
-        label = `${parsed.hostname}${parsed.pathname}`;
-      } catch {
-        // keep the raw url
-      }
+      const label = urlLabel(request.url);
       return `<li class="req">
         <div class="req-top">
           <span class="req-url" title="${escapeHtml(request.url)}">${escapeHtml(label)}</span>
@@ -331,8 +335,8 @@ function measuredRuns(entry: ReportEntry): number {
   return entry.audit.samples?.length ?? entry.audit.runs;
 }
 
-function renderVariance(entry: ReportEntry): string {
-  const rows = spreadRows(entry);
+/** The one run-variance card; every target kind feeds it its own spread rows. */
+function varianceTable(rows: readonly SpreadRow[], runCount: number): string {
   if (rows.length === 0) return '';
 
   const body = rows
@@ -348,12 +352,16 @@ function renderVariance(entry: ReportEntry): string {
     .join('');
 
   return `<section class="card">
-    <h3>Run variance <span class="muted">${measuredRuns(entry)} runs</span></h3>
+    <h3>Run variance <span class="muted">${runCount} runs</span></h3>
     <table class="checks compact">
       <thead><tr><th>Metric</th><th>Min</th><th>Median</th><th>Max</th><th>Spread</th></tr></thead>
       <tbody>${body}</tbody>
     </table>
   </section>`;
+}
+
+function renderVariance(entry: ReportEntry): string {
+  return varianceTable(spreadRows(entry), measuredRuns(entry));
 }
 
 /**
@@ -374,17 +382,8 @@ function renderLongTasks(entry: ReportEntry): string {
   const max = Math.max(...tasks.map((task) => task.duration), 1);
   const rows = tasks
     .map((task) => {
-      const width = Math.max(2, Math.round((task.duration / max) * 100));
-      let label = 'Unattributed';
-      if (task.url) {
-        label = task.url;
-        try {
-          const parsed = new URL(task.url);
-          label = `${parsed.hostname}${parsed.pathname}`;
-        } catch {
-          // keep the raw url
-        }
-      }
+      const width = barPercent(task.duration, max);
+      const label = task.url ? urlLabel(task.url) : 'Unattributed';
       return `<li class="req">
         <div class="req-top">
           <span class="req-url"${task.url ? ` title="${escapeHtml(task.url)}"` : ''}>${escapeHtml(
@@ -453,28 +452,7 @@ function renderEntry(entry: ReportEntry, index: number): string {
 }
 
 function renderApiVariance(entry: ApiReportEntry): string {
-  const rows = apiSpreadRows(entry);
-  if (rows.length === 0) return '';
-
-  const body = rows
-    .map(
-      ({ check, stat }) => `<tr>
-        <td class="metric">${escapeHtml(check.label)}</td>
-        <td class="value">${escapeHtml(formatValue(stat.min, check.format))}</td>
-        <td class="value">${escapeHtml(formatValue(stat.median, check.format))}</td>
-        <td class="value">${escapeHtml(formatValue(stat.max, check.format))}</td>
-        <td class="muted">${escapeHtml(formatPercent(stat.spreadPct))}</td>
-      </tr>`,
-    )
-    .join('');
-
-  return `<section class="card">
-    <h3>Run variance <span class="muted">${entry.result.samples?.length ?? entry.result.runs} runs</span></h3>
-    <table class="checks compact">
-      <thead><tr><th>Metric</th><th>Min</th><th>Median</th><th>Max</th><th>Spread</th></tr></thead>
-      <tbody>${body}</tbody>
-    </table>
-  </section>`;
+  return varianceTable(apiSpreadRows(entry), entry.result.samples?.length ?? entry.result.runs);
 }
 
 function renderApiEntry(entry: ApiReportEntry, index: number): string {
@@ -497,28 +475,7 @@ function renderApiEntry(entry: ApiReportEntry, index: number): string {
 }
 
 function renderProbeVariance(entry: ProbeReportEntry): string {
-  const rows = probeSpreadRows(entry);
-  if (rows.length === 0) return '';
-
-  const body = rows
-    .map(
-      ({ check, stat }) => `<tr>
-        <td class="metric">${escapeHtml(check.label)}</td>
-        <td class="value">${escapeHtml(formatValue(stat.min, check.format))}</td>
-        <td class="value">${escapeHtml(formatValue(stat.median, check.format))}</td>
-        <td class="value">${escapeHtml(formatValue(stat.max, check.format))}</td>
-        <td class="muted">${escapeHtml(formatPercent(stat.spreadPct))}</td>
-      </tr>`,
-    )
-    .join('');
-
-  return `<section class="card">
-    <h3>Run variance <span class="muted">${entry.result.samples?.length ?? entry.result.runs} runs</span></h3>
-    <table class="checks compact">
-      <thead><tr><th>Metric</th><th>Min</th><th>Median</th><th>Max</th><th>Spread</th></tr></thead>
-      <tbody>${body}</tbody>
-    </table>
-  </section>`;
+  return varianceTable(probeSpreadRows(entry), entry.result.samples?.length ?? entry.result.runs);
 }
 
 function renderProbeEntry(entry: ProbeReportEntry, index: number): string {
@@ -544,28 +501,7 @@ function renderProbeEntry(entry: ProbeReportEntry, index: number): string {
 }
 
 function renderActionVariance(entry: ActionReportEntry): string {
-  const rows = actionSpreadRows(entry);
-  if (rows.length === 0) return '';
-
-  const body = rows
-    .map(
-      ({ check, stat }) => `<tr>
-        <td class="metric">${escapeHtml(check.label)}</td>
-        <td class="value">${escapeHtml(formatValue(stat.min, check.format))}</td>
-        <td class="value">${escapeHtml(formatValue(stat.median, check.format))}</td>
-        <td class="value">${escapeHtml(formatValue(stat.max, check.format))}</td>
-        <td class="muted">${escapeHtml(formatPercent(stat.spreadPct))}</td>
-      </tr>`,
-    )
-    .join('');
-
-  return `<section class="card">
-    <h3>Run variance <span class="muted">${entry.result.samples?.length ?? entry.result.runs} runs</span></h3>
-    <table class="checks compact">
-      <thead><tr><th>Metric</th><th>Min</th><th>Median</th><th>Max</th><th>Spread</th></tr></thead>
-      <tbody>${body}</tbody>
-    </table>
-  </section>`;
+  return varianceTable(actionSpreadRows(entry), entry.result.samples?.length ?? entry.result.runs);
 }
 
 function renderActionEntry(entry: ActionReportEntry, index: number): string {

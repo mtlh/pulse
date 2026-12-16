@@ -61,7 +61,9 @@ export {
 export type { TraceMark } from './probe.js';
 export {
   A11Y_METRIC_LABEL,
+  API_METRIC_KEYS,
   API_METRICS,
+  AUDIT_METRIC_KEYS,
   AUDIT_METRICS,
   auditMetrics,
   budgetRuleConfigured,
@@ -95,7 +97,8 @@ export {
   linuxChromeCandidates,
 } from './chrome.js';
 export type { ChromeLookup, ChromeLookupOptions, ChromeSandbox, ChromeSandboxOptions } from './chrome.js';
-export { extractResult, worstImpact, isA11yImpact } from './extract.js';
+export { extractResult, worstImpact } from './extract.js';
+export { isA11yImpact } from './util/a11y.js';
 export {
   compareActionResult,
   compareApiResult,
@@ -107,6 +110,7 @@ export {
   countViolationNodesByImpact,
   evaluateIntendedPage,
   expectedStatus,
+  intendedPageFailures,
   filterIgnoredViolations,
   violationKey,
 } from './compare.js';
@@ -158,9 +162,29 @@ export { readJsonFile, readTextFile, readTextIfPresent, writeJsonFile, writeText
 export { padRight, truncate } from './util/text.js';
 export { sameOrigin, sumRequestBytes } from './util/requests.js';
 export { IMPACT_ORDER } from './util/a11y.js';
-export { AUDIT_METRIC_KEYS, metricSpreads, metricStat } from './util/variance.js';
+export { metricSpreads, metricStat } from './util/variance.js';
 export type { AuditMetricKey, MetricStat } from './util/variance.js';
 export { runDoctor } from './doctor.js';
 export type { DoctorCheck, DoctorOptions, DoctorResult, DoctorStatus } from './doctor.js';
 export { VERSION } from './version.js';
 export { parseBytes, parseCount, parseDuration, parsePercent, parseScore } from './util/units.js';
+export { finiteNumber, isNonNegativeFinite, isPositiveInteger, isRecord } from './util/guards.js';
+export {
+  median,
+  medianPresent,
+  medianRepresentative,
+  presentMetricKeys,
+  presentValues,
+} from './util/median.js';
+export { withRetries } from './util/retry.js';
+export type { RetryOptions } from './util/retry.js';
+export {
+  attachCappedCapture,
+  killTree,
+  resolveSpawnParts,
+  substitutePlaceholders,
+  waitForChildClose,
+  withSessionDir,
+} from './util/subprocess.js';
+export { plural } from './util/text.js';
+export { baselineEntryCount } from './baseline.js';

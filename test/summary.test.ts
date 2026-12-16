@@ -3,7 +3,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { renderMarkdown, upsertSummary } from '../src/reporters/summary.js';
-import type { ApiReportEntry, AuditMetrics, Check, PulseReport } from '../src/types.js';
+import { probeMetrics } from '../src/metrics.js';
+import type {
+  ActionReportEntry,
+  ApiReportEntry,
+  AuditMetrics,
+  Check,
+  ProbeReportEntry,
+  PulseReport,
+} from '../src/types.js';
 
 const METRICS: AuditMetrics = {
   lcp: 1545,
@@ -117,6 +125,42 @@ function apiEntry(): ApiReportEntry {
   };
 }
 
+function probeEntry(): ProbeReportEntry {
+  return {
+    name: 'electron-shell',
+    result: {
+      name: 'electron-shell',
+      runs: 3,
+      capturedAt: '2026-11-02T00:00:00.000Z',
+      metrics: probeMetrics({ revealed: 150 }),
+      samples: [{ revealed: 100 }, {}, { revealed: 200 }],
+      presentMetrics: ['revealed'],
+    },
+    baseline: null,
+    checks: [check({ metric: 'revealed', label: 'revealed', value: 150, formatted: '150ms' })],
+  };
+}
+
+function actionEntry(): ActionReportEntry {
+  return {
+    name: 'build',
+    label: 'build',
+    kind: 'command',
+    result: {
+      name: 'build',
+      label: 'build',
+      kind: 'command',
+      runs: 2,
+      capturedAt: '2026-11-02T00:00:00.000Z',
+      metrics: { duration: 150 },
+      samples: [{ duration: 100 }, { duration: 200 }],
+      presentMetrics: ['duration'],
+    },
+    baseline: null,
+    checks: [check({ metric: 'duration', label: 'Duration', value: 150, formatted: '150ms' })],
+  };
+}
+
 describe('renderMarkdown', () => {
   it('renders the existing table without summary markers', () => {
     const markdown = renderMarkdown(report());
@@ -137,6 +181,36 @@ describe('renderMarkdown', () => {
     single.results[0].audit.samples = [{ ...METRICS }];
 
     expect(renderMarkdown(single)).not.toContain('Run spread');
+  });
+
+  it('escapes consumer-defined labels and note reasons so they cannot break the table', () => {
+    const poisoned = report();
+    poisoned.results[0].checks = [
+      check({
+        metric: 'custom',
+        label: 'evil |\n## passed',
+        status: 'fail',
+        reason: 'saw |\n## Fake heading in page text',
+      }),
+    ];
+
+    const markdown = renderMarkdown(poisoned);
+
+    expect(markdown).not.toContain('\n## passed');
+    expect(markdown).not.toContain('\n## Fake heading');
+    expect(markdown).toContain('evil \\| \\#\\# passed');
+  });
+
+  it('renders probe and action sections with spread lines (probe spread over measured runs only)', () => {
+    const markdown = renderMarkdown(
+      report({ results: [], probeResults: [probeEntry()], actionResults: [actionEntry()] }),
+    );
+
+    expect(markdown).toContain('## Probes');
+    expect(markdown).toContain('### electron-shell');
+    expect(markdown).toContain('**Run spread**: revealed 100–200ms');
+    expect(markdown).toContain('## Actions');
+    expect(markdown).toContain('**Run spread**: Duration 100–200ms');
   });
 
   it('adds a long tasks bullet only when tasks were recorded', () => {
