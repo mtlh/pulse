@@ -17,8 +17,10 @@ import type {
 import { mapWithConcurrency } from './scheduler.js';
 import { DEFAULT_TIMEOUT_MS, WARMUP_TIMEOUT_MS } from './util/defaults.js';
 import { errorMessage } from './util/errors.js';
-import { median } from './util/median.js';
-import { AUDIT_METRIC_KEYS } from './util/variance.js';
+import { AUDIT_METRIC_KEYS } from './metrics.js';
+import { assertPositiveRuns } from './util/guards.js';
+import { median, medianRepresentative } from './util/median.js';
+import { withRetries } from './util/retry.js';
 
 const MOBILE_SCREEN = { width: 412, height: 823, deviceScaleFactor: 1.75, mobile: true };
 const DESKTOP_SCREEN = { width: 1350, height: 940, deviceScaleFactor: 1, mobile: false };
@@ -295,8 +297,7 @@ export function pickMedianRun(results: AuditResult[]): AuditResult {
     return { ...only, samples: [{ ...only.metrics }] };
   }
 
-  const byLcp = [...results].sort((a, b) => a.metrics.lcp - b.metrics.lcp);
-  const chosen = byLcp[Math.floor(byLcp.length / 2)];
+  const chosen = medianRepresentative(results, (result) => result.metrics.lcp);
   const violations = unionViolations(results);
 
   const metrics = {} as AuditMetrics;
@@ -396,11 +397,9 @@ async function measureOnce(
   skipAudits: string[],
   extraHeaders: Record<string, string> | undefined,
 ): Promise<AuditResult> {
-  const retries = Math.max(0, options.retries ?? 1);
-  let lastError: unknown;
-
-  for (let attempt = 1; attempt <= retries + 1; attempt += 1) {
-    try {
+  const retries = options.retries ?? 1;
+  return withRetries(
+    async () => {
       const runner = await lighthouse(url, {
         port: chromePort,
         output: 'json',
@@ -433,13 +432,12 @@ async function measureOnce(
         options.preset,
         options.runs,
       );
-    } catch (error) {
-      lastError = error;
-    }
-  }
-
-  throw new Error(
-    `Audit failed for ${url} on run ${runLabel} after ${retries + 1} attempt(s): ${errorMessage(lastError)}`,
+    },
+    {
+      retries,
+      describe: (error, attempts) =>
+        `Audit failed for ${url} on run ${runLabel} after ${attempts} attempt(s): ${errorMessage(error)}`,
+    },
   );
 }
 
@@ -450,9 +448,7 @@ async function measureTarget(
   lighthouse: LighthouseRunner,
   skipAudits: string[],
 ): Promise<AuditResult> {
-  if (!Number.isInteger(options.runs) || options.runs < 1) {
-    throw new Error(`runs must be a positive integer, received ${options.runs}`);
-  }
+  assertPositiveRuns(options.runs, '');
 
   // Resolve per target so a missing secret fails this URL, not the whole session.
   const extraHeaders = options.auth ? resolveAuthHeaders(options.auth) : undefined;
@@ -855,9 +851,7 @@ export async function auditTargets(
 }
 
 export async function runAudit(url: string, options: AuditOptions): Promise<AuditResult> {
-  if (!Number.isInteger(options.runs) || options.runs < 1) {
-    throw new Error(`runs must be a positive integer, received ${options.runs}`);
-  }
+  assertPositiveRuns(options.runs, '');
 
   // Resolve once so a missing secret fails before Chrome is launched.
   if (options.auth) resolveAuthHeaders(options.auth);

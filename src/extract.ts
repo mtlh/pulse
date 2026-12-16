@@ -13,6 +13,7 @@ import type {
   ThirdPartyCpu,
 } from './types.js';
 import { IMPACT_ORDER, isA11yImpact } from './util/a11y.js';
+import { finiteNumber, isNonNegativeFinite } from './util/guards.js';
 import { sameOrigin, sumRequestBytes } from './util/requests.js';
 
 /** A JSON object from an untrusted/versioned payload. */
@@ -61,8 +62,6 @@ function asString(value: unknown): string | undefined {
  * Keep every access defensive and verify the audit IDs against the installed
  * Lighthouse version before changing anything here.
  */
-export { isA11yImpact };
-
 /** Worst (most severe) impact, defaulting to `serious` like axe/Lighthouse. */
 export function worstImpact(impacts: (A11yImpact | undefined)[]): A11yImpact {
   for (const impact of IMPACT_ORDER) {
@@ -72,12 +71,7 @@ export function worstImpact(impacts: (A11yImpact | undefined)[]): A11yImpact {
 }
 
 function numeric(lhr: Lhr, auditId: string): number {
-  const value = lhr.audits?.[auditId]?.numericValue;
-  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
-}
-
-function finiteNumber(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+  return finiteNumber(lhr.audits?.[auditId]?.numericValue) ?? 0;
 }
 
 /** Lighthouse's long-task threshold; sub-50 ms tasks are not "long". */
@@ -142,7 +136,13 @@ function extractRequests(lhr: Lhr, pageUrl: string): RequestSummary[] {
     requests.push({
       url,
       resourceType: asString(item.resourceType) ?? 'Other',
-      bytes: Number(item.transferSize ?? item.resourceSize ?? 0),
+      // A non-numeric size must degrade to 0, never NaN: NaN would poison
+      // every byte total and (before budgets failed closed) pass silently.
+      bytes: isNonNegativeFinite(item.transferSize)
+        ? item.transferSize
+        : isNonNegativeFinite(item.resourceSize)
+          ? item.resourceSize
+          : 0,
       thirdParty: typeof item.thirdParty === 'boolean' ? item.thirdParty : !sameOrigin(url, pageUrl),
       statusCode,
       // Redirects are not failures; only an error response or a request that

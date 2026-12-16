@@ -39,11 +39,6 @@ export function violationKey(id: string, selector: string, failureSummary?: stri
   return `${id}::${selector}::${normalizeText(failureSummary)}`;
 }
 
-function violationNodeKeys(violation: A11yViolation): string[] {
-  if (violation.nodes.length === 0) return [violationKey(violation.id, '')];
-  return violation.nodes.map((node) => violationKey(violation.id, node.selector, node.failureSummary));
-}
-
 interface KnownNodes {
   /** Full identity for nodes whose baseline recorded a failure summary. */
   full: Set<string>;
@@ -96,12 +91,35 @@ function nodeImpact(node: A11yNode, violation: A11yViolation): A11yImpact {
   return node.impact ?? violation.impact;
 }
 
-export function countViolationNodes(result: Pick<AuditResult, 'violations'>): number {
+/**
+ * The one violation-key traversal behind every counter: optionally restricted
+ * to one impact, optionally excluding nodes the baseline already knows.
+ */
+function collectViolationKeys(
+  result: Pick<AuditResult, 'violations'>,
+  options: { known?: KnownNodes; impact?: A11yImpact } = {},
+): Set<string> {
   const keys = new Set<string>();
   for (const violation of result.violations) {
-    for (const key of violationNodeKeys(violation)) keys.add(key);
+    if (violation.nodes.length === 0) {
+      if (options.impact !== undefined && violation.impact !== options.impact) continue;
+      if (options.known && isKnownNode(options.known, violation.id, '', undefined)) continue;
+      keys.add(violationKey(violation.id, ''));
+      continue;
+    }
+    for (const node of violation.nodes) {
+      if (options.impact !== undefined && nodeImpact(node, violation) !== options.impact) continue;
+      if (options.known && isKnownNode(options.known, violation.id, node.selector, node.failureSummary)) {
+        continue;
+      }
+      keys.add(violationKey(violation.id, node.selector, node.failureSummary));
+    }
   }
-  return keys.size;
+  return keys;
+}
+
+export function countViolationNodes(result: Pick<AuditResult, 'violations'>): number {
+  return collectViolationKeys(result).size;
 }
 
 /**
@@ -112,43 +130,14 @@ export function countNewViolations(
   current: Pick<AuditResult, 'violations'>,
   baseline: Pick<AuditResult, 'violations'> | null,
 ): number {
-  if (!baseline) return countViolationNodes(current);
-
-  const known = indexKnownViolations(baseline);
-  const next = new Set<string>();
-  for (const violation of current.violations) {
-    if (violation.nodes.length === 0) {
-      if (!isKnownNode(known, violation.id, '', undefined)) {
-        next.add(violationKey(violation.id, ''));
-      }
-      continue;
-    }
-    for (const node of violation.nodes) {
-      if (!isKnownNode(known, violation.id, node.selector, node.failureSummary)) {
-        next.add(violationKey(violation.id, node.selector, node.failureSummary));
-      }
-    }
-  }
-  return next.size;
+  return collectViolationKeys(current, baseline ? { known: indexKnownViolations(baseline) } : {}).size;
 }
 
 export function countViolationNodesByImpact(
   result: Pick<AuditResult, 'violations'>,
   impact: A11yImpact,
 ): number {
-  const keys = new Set<string>();
-  for (const violation of result.violations) {
-    if (violation.nodes.length === 0) {
-      if (violation.impact === impact) keys.add(violationKey(violation.id, ''));
-      continue;
-    }
-    for (const node of violation.nodes) {
-      if (nodeImpact(node, violation) === impact) {
-        keys.add(violationKey(violation.id, node.selector, node.failureSummary));
-      }
-    }
-  }
-  return keys.size;
+  return collectViolationKeys(result, { impact }).size;
 }
 
 export function countNewViolationsByImpact(
@@ -156,25 +145,44 @@ export function countNewViolationsByImpact(
   baseline: Pick<AuditResult, 'violations'> | null,
   impact: A11yImpact,
 ): number {
-  if (!baseline) return countViolationNodesByImpact(current, impact);
+  return collectViolationKeys(current, {
+    impact,
+    ...(baseline ? { known: indexKnownViolations(baseline) } : {}),
+  }).size;
+}
 
-  const known = indexKnownViolations(baseline);
-  const next = new Set<string>();
-  for (const violation of current.violations) {
-    if (violation.nodes.length === 0) {
-      if (violation.impact === impact && !isKnownNode(known, violation.id, '', undefined)) {
-        next.add(violationKey(violation.id, ''));
-      }
-      continue;
-    }
-    for (const node of violation.nodes) {
-      if (nodeImpact(node, violation) !== impact) continue;
-      if (!isKnownNode(known, violation.id, node.selector, node.failureSummary)) {
-        next.add(violationKey(violation.id, node.selector, node.failureSummary));
-      }
-    }
-  }
-  return next.size;
+/** The status a budget failure takes at a severity: warnings stay visible without failing the build. */
+function severityStatus(failed: boolean, severity: Severity): Status {
+  return failed ? (severity === 'warn' ? 'warn' : 'fail') : 'pass';
+}
+
+/** A budgeted metric that was never measured: fail with the reason, never pass on the 0 placeholder. */
+function missingDataCheck(check: Check, reason: string): Check {
+  return { ...check, value: 0, formatted: 'no data', status: 'fail', severity: 'error', reason };
+}
+
+/** The always-added "did anything measure at all" check for probe/action results. */
+function dataPresenceCheck(input: {
+  metric: string;
+  label: string;
+  presentCount: number;
+  baselineCount?: number;
+  emptyReason: string;
+}): Check {
+  const { metric, label, presentCount, baselineCount, emptyReason } = input;
+  const hasData = presentCount > 0;
+  return {
+    metric,
+    label,
+    value: presentCount,
+    formatted: hasData ? `${presentCount} metric${presentCount === 1 ? '' : 's'}` : 'no data',
+    format: 'count',
+    baseline: baselineCount,
+    baselineFormatted: baselineCount !== undefined ? String(baselineCount) : undefined,
+    status: hasData ? 'pass' : 'fail',
+    severity: 'error',
+    reason: hasData ? 'within budget' : emptyReason,
+  };
 }
 
 /**
@@ -209,7 +217,30 @@ interface BudgetEvaluation {
 }
 
 function evaluateBudget(input: BudgetEvaluation): Check {
-  const { metric, label, value, baselineValue, rule, format, defaultSeverity, strict } = input;
+  const { metric, label, value, rule, format, defaultSeverity, strict } = input;
+  // A non-finite recorded value (a NaN from a malformed LHR, a stored baseline
+  // edited by hand) must fail closed: every comparison against NaN is false,
+  // so without this guard it would silently pass as "within budget".
+  const baselineValue =
+    input.baselineValue !== undefined && Number.isFinite(input.baselineValue)
+      ? input.baselineValue
+      : undefined;
+  const severity = rule.severity ?? defaultSeverity;
+  if (!Number.isFinite(value)) {
+    return {
+      metric,
+      label,
+      value,
+      formatted: 'no data',
+      format,
+      baseline: baselineValue,
+      baselineFormatted: baselineValue === undefined ? undefined : formatValue(baselineValue, format),
+      max: rule.max,
+      status: severityStatus(true, severity),
+      severity,
+      reason: 'recorded value is not a finite number',
+    };
+  }
   const delta = baselineValue === undefined ? undefined : value - baselineValue;
   const deltaPct =
     baselineValue !== undefined && baselineValue > 0 && delta !== undefined
@@ -221,7 +252,6 @@ function evaluateBudget(input: BudgetEvaluation): Check {
   const absoluteBreach = max !== undefined && value > max;
   const regressionEvaluable = regression !== undefined && deltaPct !== undefined;
   const regressionBreach = regression !== undefined && deltaPct !== undefined && deltaPct > regression;
-  const severity = rule.severity ?? defaultSeverity;
   // In strict mode an absolute budget is a hard ceiling: being better than the
   // baseline does not excuse being over it. Warnings stay warnings.
   const strictAbsoluteBreach = strict && absoluteBreach && severity === 'error';
@@ -256,7 +286,7 @@ function evaluateBudget(input: BudgetEvaluation): Check {
       status = 'pass';
       reason = `over max ${formatValue(max, format)} but not a regression`;
     } else {
-      status = severity === 'warn' ? 'warn' : 'fail';
+      status = severityStatus(true, severity);
       const causes: string[] = [];
       if (absoluteBreach) causes.push(`over max ${formatValue(max, format)}`);
       if (regressionBreach) causes.push(`regressed ${formatPercent(deltaPct)} vs baseline`);
@@ -323,7 +353,7 @@ function evaluateA11y(current: AuditResult, baseline: AuditResult | null, config
       formatted: String(newViolations),
       format: 'count',
       max: rule.maxNew,
-      status: failed ? (severity === 'warn' ? 'warn' : 'fail') : 'pass',
+      status: severityStatus(failed, severity),
       severity,
       reason: !hasBaseline
         ? 'no baseline yet; existing violations are recorded but not gated'
@@ -346,7 +376,7 @@ function evaluateA11y(current: AuditResult, baseline: AuditResult | null, config
       formatted: String(newViolations),
       format: 'count',
       max,
-      status: failed ? (severity === 'warn' ? 'warn' : 'fail') : 'pass',
+      status: severityStatus(failed, severity),
       severity,
       reason: !hasBaseline
         ? 'no baseline yet; existing violations are recorded but not gated'
@@ -365,7 +395,7 @@ function evaluateA11y(current: AuditResult, baseline: AuditResult | null, config
       formatted: String(total),
       format: 'count',
       max: rule.maxViolations,
-      status: failed ? (severity === 'warn' ? 'warn' : 'fail') : 'pass',
+      status: severityStatus(failed, severity),
       severity,
       reason: failed ? `max ${rule.maxViolations} total violations` : 'within budget',
     });
@@ -398,9 +428,24 @@ function pathOf(url: string | undefined): string | undefined {
  * explicitly. Each mismatch is listed in the check reason so the failure
  * says which page was actually audited.
  */
-export function evaluateIntendedPage(current: AuditResult, expect: PageExpectation): Check {
+/** What a runner observed on the page, in the shape the intended-page guard reads. */
+export interface IntendedPageObservation {
+  finalUrl: string;
+  mainDocumentStatus?: number;
+  /** Undefined when the body text was not (or could not be) checked. */
+  contentMatched?: boolean;
+  documentTitle?: string;
+}
+
+/**
+ * The one intended-page evaluation, shared by the page compare path and the
+ * UI-action runner so both spell the same five expectations the same way:
+ * URL-normalised final URL, final/not-final path, main-document status, and
+ * body text (distinguishing "not checked" from "checked, not present").
+ */
+export function intendedPageFailures(observed: IntendedPageObservation, expect: PageExpectation): string[] {
   const failures: string[] = [];
-  const finalUrl = current.finalUrl ?? current.url;
+  const finalUrl = observed.finalUrl;
   const finalPath = pathOf(finalUrl);
 
   if (expect.finalUrl !== undefined && normalizedUrl(finalUrl) !== normalizedUrl(expect.finalUrl)) {
@@ -415,22 +460,35 @@ export function evaluateIntendedPage(current: AuditResult, expect: PageExpectati
     );
   }
   if (expect.textIncludes !== undefined) {
-    if (current.contentMatched === undefined) {
+    if (observed.contentMatched === undefined) {
       failures.push(`body text was not checked for "${expect.textIncludes}"`);
-    } else if (!current.contentMatched) {
+    } else if (!observed.contentMatched) {
       failures.push(
-        `body text does not include "${expect.textIncludes}"${current.documentTitle ? ` (title: ${current.documentTitle})` : ''}`,
+        `body text does not include "${expect.textIncludes}"${observed.documentTitle ? ` (title: ${observed.documentTitle})` : ''}`,
       );
     }
   }
   if (expect.status !== undefined) {
-    if (current.mainDocumentStatus === undefined) {
+    if (observed.mainDocumentStatus === undefined) {
       failures.push('main-document status was not reported');
-    } else if (!expectedStatus(current.mainDocumentStatus, expect.status)) {
+    } else if (!expectedStatus(observed.mainDocumentStatus, expect.status)) {
       const wanted = Array.isArray(expect.status) ? expect.status.join(', ') : String(expect.status);
-      failures.push(`expected main-document status ${wanted}, got ${current.mainDocumentStatus}`);
+      failures.push(`expected main-document status ${wanted}, got ${observed.mainDocumentStatus}`);
     }
   }
+  return failures;
+}
+
+export function evaluateIntendedPage(current: AuditResult, expect: PageExpectation): Check {
+  const failures = intendedPageFailures(
+    {
+      finalUrl: current.finalUrl ?? current.url,
+      mainDocumentStatus: current.mainDocumentStatus,
+      contentMatched: current.contentMatched,
+      documentTitle: current.documentTitle,
+    },
+    expect,
+  );
 
   return {
     metric: 'intendedPage',
@@ -468,41 +526,26 @@ export function compareProbeResult(
       defaultSeverity: metric.defaultSeverity,
       strict: strict === true,
     });
-    if (!present.has(metric.key)) {
-      // A missing milestone is not a 0 ms launch. Budgets on unmeasured
-      // metrics fail with the probe diagnosis instead of passing on zero.
-      checks.push({
-        ...check,
-        value: 0,
-        formatted: 'no data',
-        status: 'fail',
-        severity: 'error',
-        reason: current.diagnosis ?? `probe produced no data for ${metric.label}`,
-      });
-      continue;
-    }
-    checks.push(check);
+    // A missing milestone is not a 0 ms launch. Budgets on unmeasured
+    // metrics fail with the probe diagnosis instead of passing on zero.
+    checks.push(
+      present.has(metric.key)
+        ? check
+        : missingDataCheck(check, current.diagnosis ?? `probe produced no data for ${metric.label}`),
+    );
   }
 
   // Empty probe data always fails, even with no metric budgets configured:
   // a probe that measured nothing must never look like a green launch.
-  const hasData = present.size > 0;
-  checks.push({
-    metric: 'probeData',
-    label: 'Probe data',
-    value: hasData ? present.size : 0,
-    formatted: hasData ? `${present.size} metric${present.size === 1 ? '' : 's'}` : 'no data',
-    format: 'count',
-    max: 0,
-    baseline: baseline?.presentMetrics?.length,
-    baselineFormatted:
-      baseline?.presentMetrics !== undefined ? String(baseline.presentMetrics.length) : undefined,
-    status: hasData ? 'pass' : 'fail',
-    severity: 'error',
-    reason: hasData
-      ? 'within budget'
-      : (current.diagnosis ?? 'probe produced no trace marks; nothing was measured'),
-  });
+  checks.push(
+    dataPresenceCheck({
+      metric: 'probeData',
+      label: 'Probe data',
+      presentCount: present.size,
+      baselineCount: baseline?.presentMetrics?.length,
+      emptyReason: current.diagnosis ?? 'probe produced no trace marks; nothing was measured',
+    }),
+  );
 
   return checks;
 }
@@ -540,37 +583,22 @@ export function compareActionResult(
       defaultSeverity: 'error',
       strict: options.strict === true,
     });
-    if (!present.has(metric)) {
-      checks.push({
-        ...check,
-        value: 0,
-        formatted: 'no data',
-        status: 'fail',
-        severity: 'error',
-        reason: current.diagnosis ?? `action produced no data for ${rule.label ?? metric}`,
-      });
-      continue;
-    }
-    checks.push(check);
+    checks.push(
+      present.has(metric)
+        ? check
+        : missingDataCheck(check, current.diagnosis ?? `action produced no data for ${rule.label ?? metric}`),
+    );
   }
 
-  const hasData = present.size > 0;
-  checks.push({
-    metric: 'actionData',
-    label: 'Action data',
-    value: present.size,
-    formatted: hasData ? `${present.size} metric${present.size === 1 ? '' : 's'}` : 'no data',
-    format: 'count',
-    max: 0,
-    baseline: baseline?.presentMetrics?.length,
-    baselineFormatted:
-      baseline?.presentMetrics !== undefined ? String(baseline.presentMetrics.length) : undefined,
-    status: hasData ? 'pass' : 'fail',
-    severity: 'error',
-    reason: hasData
-      ? 'within budget'
-      : (current.diagnosis ?? 'action produced no metrics; nothing was measured'),
-  });
+  checks.push(
+    dataPresenceCheck({
+      metric: 'actionData',
+      label: 'Action data',
+      presentCount: present.size,
+      baselineCount: baseline?.presentMetrics?.length,
+      emptyReason: current.diagnosis ?? 'action produced no metrics; nothing was measured',
+    }),
+  );
 
   return checks;
 }

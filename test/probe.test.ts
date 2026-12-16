@@ -106,6 +106,27 @@ describe('probe diagnosis', () => {
     expect(diagnosis).toContain('no trace marks');
   });
 
+  it('names a non-zero exit even when marks were measured', () => {
+    const diagnosis = diagnoseProbe({
+      marksSeen: ['window:shown', 'view:revealed'],
+      present: ['windowVisible', 'revealed'],
+      exitCodes: [0, 1],
+      traceFound: true,
+    });
+    expect(diagnosis).toContain('exited non-zero (1)');
+  });
+
+  it('stays silent when the only non-zero-looking exit was our own kill (null code)', () => {
+    expect(
+      diagnoseProbe({
+        marksSeen: ['window:shown'],
+        present: ['windowVisible'],
+        exitCodes: [null, null],
+        traceFound: true,
+      }),
+    ).toBeUndefined();
+  });
+
   it('is silent when data was measured', () => {
     expect(
       diagnoseProbe({

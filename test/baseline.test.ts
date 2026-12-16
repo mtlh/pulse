@@ -4,14 +4,19 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   apiBaselineKey,
+  baselineEntryCount,
   baselineKey,
   comparableApiBaseline,
   comparableBaseline,
+  comparableProbeBaseline,
+  parseBaseline,
+  probeBaselineKey,
   mergeBaseline,
   pruneBaseline,
   readBaseline,
 } from '../src/baseline.js';
-import type { ApiResult, AuditMetrics, AuditResult, BaselineFile } from '../src/types.js';
+import { probeMetrics } from '../src/metrics.js';
+import type { ApiResult, AuditMetrics, AuditResult, BaselineFile, ProbeResult } from '../src/types.js';
 
 function metrics(overrides: Partial<AuditMetrics> = {}): AuditMetrics {
   return {
@@ -47,6 +52,17 @@ function result(overrides: Partial<AuditResult> = {}): AuditResult {
     metrics: metrics(),
     heaviest: [],
     violations: [],
+    ...overrides,
+  };
+}
+
+function probeResult(overrides: Partial<ProbeResult> = {}): ProbeResult {
+  return {
+    name: 'electron-shell',
+    runs: 3,
+    capturedAt: '2026-11-02T00:00:00.000Z',
+    metrics: probeMetrics({ revealed: 500 }),
+    presentMetrics: ['revealed'],
     ...overrides,
   };
 }
@@ -319,5 +335,48 @@ describe('baseline validation', () => {
         expect(comparableBaseline(entry, result({ runs: 3 }))).toBeNull();
       },
     );
+  });
+
+  it('round-trips probe entries through merge and prune, and rejects run-count changes', () => {
+    const entry = probeResult();
+    const file: BaselineFile = { version: 3, results: {}, apiResults: {} };
+
+    const merged = mergeBaseline(file, [], [], [entry]);
+    expect(merged.probeResults?.[probeBaselineKey('electron-shell')]).toEqual(entry);
+    expect(pruneBaseline(merged, new Set(), new Set(), new Set()).probeResults).toBeUndefined();
+    expect(comparableProbeBaseline(entry, probeResult())).toEqual(entry);
+    expect(comparableProbeBaseline(entry, probeResult({ runs: 5 }))).toBeNull();
+    expect(comparableProbeBaseline(entry, probeResult({ name: 'other' }))).toBeNull();
+  });
+
+  it('validates probe samples like action bags', () => {
+    const bad = probeResult({ samples: [{ revealed: 'soon' }] } as unknown as Partial<ProbeResult>);
+    expect(() =>
+      parseBaseline(
+        { version: 3, results: {}, probeResults: { 'probe::electron-shell': bad } },
+        'baseline.json',
+      ),
+    ).toThrow(/samples\[0\]\.revealed must be a finite number/);
+  });
+
+  it('rejects a present-but-malformed section instead of silently emptying it', () => {
+    expect(() => parseBaseline({ version: 3, results: {}, apiResults: 'nope' }, 'baseline.json')).toThrow(
+      /apiResults must be an object/,
+    );
+    expect(() => parseBaseline({ version: 3, results: {}, actionResults: [] }, 'baseline.json')).toThrow(
+      /actionResults must be an object/,
+    );
+  });
+
+  it('baselineEntryCount sums every section, actions included', () => {
+    const file: BaselineFile = {
+      version: 3,
+      results: { a: result() },
+      apiResults: { b: apiResult() },
+      probeResults: { c: probeResult() },
+      actionResults: { d: { name: 'a', label: 'a', kind: 'command', runs: 1, capturedAt: '', metrics: {} } },
+    };
+    expect(baselineEntryCount(file)).toBe(4);
+    expect(baselineEntryCount({ version: 3, results: {}, apiResults: {} })).toBe(0);
   });
 });

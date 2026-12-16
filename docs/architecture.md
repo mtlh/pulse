@@ -55,15 +55,20 @@ metrics varied and `spreadText` renders the compact fragment, so all three repor
 
 ## 3. Shared runtime utilities
 
-| Module             | Owns                                                                |
-| ------------------ | ------------------------------------------------------------------- |
-| `util/errors.ts`   | `errorMessage` and `isEnoent` for every catch site                  |
-| `util/files.ts`    | text/JSON read and write, parent directories, trailing newline      |
-| `util/guards.ts`   | `isRecord` for untrusted JSON                                       |
-| `util/requests.ts` | `sameOrigin` and `sumRequestBytes` for Lighthouse and the fast path |
-| `util/a11y.ts`     | impact ordering and `isA11yImpact`                                  |
-| `util/text.ts`     | ANSI-aware `padRight` and `truncate` for terminal tables            |
-| `util/units.ts`    | human-readable unit parsers consumed by the registry                |
+| Module               | Owns                                                                                      |
+| -------------------- | ----------------------------------------------------------------------------------------- |
+| `util/errors.ts`     | `errorMessage` and `isEnoent` for every catch site                                        |
+| `util/files.ts`      | text/JSON read and write, parent directories, trailing newline                            |
+| `util/guards.ts`     | `isRecord` for untrusted JSON                                                             |
+| `util/requests.ts`   | `sameOrigin` and `sumRequestBytes` for Lighthouse and the fast path                       |
+| `util/a11y.ts`       | impact ordering and `isA11yImpact`                                                        |
+| `util/text.ts`       | ANSI-aware `padRight` and `truncate` for terminal tables                                  |
+| `util/units.ts`      | human-readable unit parsers consumed by the registry                                      |
+| `util/guards.ts`     | `finiteNumber`, positive-integer `runs` contract (`assertPositiveRuns`)                   |
+| `util/median.ts`     | `median`, upper-median representative pick, present-value medians                         |
+| `util/retry.ts`      | `withRetries`, the one retry loop every runner shares                                     |
+| `util/subprocess.ts` | placeholder substitution, capped capture, tree-kill, close-settling for measured commands |
+| `util/metric-bag.ts` | JSON metric-bag parsing shared by probes and command actions                              |
 
 Config, baseline, JSON, HTML and Markdown writers all use `util/files.ts`. That is what keeps
 the missing-parent-directory behaviour, UTF-8 encoding and trailing newline identical across
@@ -87,7 +92,12 @@ No reporter reads `BudgetRule` directly, recomputes a delta, or counts statuses 
   schema from `config-schema.ts` lazily so a library import never pays for zod.
   `page`/`api`/`probe`
   actions resolve into the existing target lists; `ui`/`command` actions resolve via
-  `resolveActions`.
+  `resolveActions`. Literal lists (`PRESETS`, `HTTP_METHODS`) live in `types.ts` as
+  runtime consts; every timeout surface validates against `MAX_TIMEOUT_MS` and every
+  resolver uses the shared `DEFAULT_RETRIES`.
+- `baseline.ts` handles its four result sections through generic helpers
+  (`normalizeRecord`, `comparableBy`, `mergeSection`, `pruneSection`) plus
+  `baselineEntryCount`, the count doctor and the CLI warning share.
 - `runner.ts` / `api.ts` / `probe.ts` / `actions.ts` measure; they return `AuditResult` /
   `ApiResult` / `ProbeResult` / `ActionResult` with `samples`. `actions.ts` is the generic
   consumer-defined adapter (UI steps, shell commands, custom executors): it owns N runs,

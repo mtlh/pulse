@@ -1,7 +1,9 @@
 import { resolveRequestHeaders } from './auth.js';
 import type { ApiMetrics, ApiResult, ResolvedApiTarget } from './types.js';
 import { errorMessage } from './util/errors.js';
-import { median } from './util/median.js';
+import { assertPositiveRuns } from './util/guards.js';
+import { median, medianRepresentative } from './util/median.js';
+import { withRetries } from './util/retry.js';
 
 /**
  * A timing check reads the body only to count it. Buffering an unbounded body
@@ -64,10 +66,8 @@ async function measureOnce(
   headers: Record<string, string>,
   runNumber: number,
 ): Promise<ApiMetrics> {
-  let lastError: unknown;
-
-  for (let attempt = 1; attempt <= target.retries + 1; attempt += 1) {
-    try {
+  return withRetries(
+    async () => {
       const started = performance.now();
       const response = await fetch(target.url, {
         method: target.method,
@@ -79,21 +79,16 @@ async function measureOnce(
       const ttfb = performance.now() - started;
       const bytes = await countBodyBytes(response);
       const duration = performance.now() - started;
-
       return { ttfb, duration, bytes, status: response.status };
-    } catch (error) {
-      lastError = error;
-      // Retrying a body that already broke the cap only transfers it again.
-      if (error instanceof BodyTooLargeError) break;
-    }
-  }
-
-  if (lastError instanceof BodyTooLargeError) throw lastError;
-
-  throw new Error(
-    `API request failed for ${target.method} ${target.url} on run ${runNumber} after ${
-      target.retries + 1
-    } attempt(s): ${errorMessage(lastError)}`,
+    },
+    {
+      retries: target.retries,
+      // Retrying a body that already broke the cap only transfers it again,
+      // and the cap error is the diagnosis, so it propagates unwrapped.
+      reraise: (error) => error instanceof BodyTooLargeError,
+      describe: (error, attempts) =>
+        `API request failed for ${target.method} ${target.url} on run ${runNumber} after ${attempts} attempt(s): ${errorMessage(error)}`,
+    },
   );
 }
 
@@ -104,8 +99,7 @@ async function measureOnce(
 export function pickMedianApiSample(samples: ApiMetrics[]): ApiMetrics {
   if (samples.length === 0) throw new Error('No API runs to pick from');
 
-  const byDuration = [...samples].sort((a, b) => a.duration - b.duration);
-  const representative = byDuration[Math.floor(byDuration.length / 2)];
+  const representative = medianRepresentative(samples, (sample) => sample.duration);
 
   return {
     ttfb: median(samples.map((sample) => sample.ttfb)),
@@ -124,9 +118,7 @@ export async function runApiAudit(
   target: ResolvedApiTarget,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<ApiResult> {
-  if (!Number.isInteger(target.runs) || target.runs < 1) {
-    throw new Error(`API runs must be a positive integer, received ${target.runs}`);
-  }
+  assertPositiveRuns(target.runs, 'API');
 
   const headers = resolveRequestHeaders(target.auth, target.headers, env);
   const samples: ApiMetrics[] = [];

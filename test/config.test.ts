@@ -7,6 +7,7 @@ import {
   configSchema,
   defaultConfig,
   resolveApiTargets,
+  resolveProbeTargets,
   resolveTargets,
   writeConfig,
 } from '../src/config.js';
@@ -240,6 +241,41 @@ describe('resolveTargets', () => {
     expect(home.runs).toBe(3);
     expect(app.preset).toBe('desktop');
     expect(app.runs).toBe(5);
+  });
+
+  it('applies a per-page timeoutMs and inherits the global expect guard', () => {
+    const config = configSchema.parse({
+      timeoutMs: 30_000,
+      expect: { finalPath: '/dashboard' },
+      urls: [
+        'https://example.com/',
+        { url: 'https://example.com/app', timeoutMs: 5_000, expect: { finalPath: '/app' } },
+      ],
+    });
+
+    const [home, app] = resolveTargets(config);
+    expect(home.timeoutMs).toBe(30_000);
+    expect(home.expect).toEqual({ finalPath: '/dashboard' });
+    expect(app.timeoutMs).toBe(5_000);
+    expect(app.expect).toEqual({ finalPath: '/app' });
+  });
+
+  it('rejects timeouts above the one shared cap on every surface', () => {
+    const over = 3_600_001;
+    expect(() => configSchema.parse({ timeoutMs: over, urls: ['https://example.com/'] })).toThrow();
+    expect(() => configSchema.parse({ urls: [{ url: 'https://example.com/', timeoutMs: over }] })).toThrow();
+    expect(() =>
+      configSchema.parse({
+        urls: ['https://example.com/'],
+        probe: [{ command: 'echo', timeoutMs: over }],
+      }),
+    ).toThrow();
+    expect(() =>
+      configSchema.parse({
+        urls: ['https://example.com/'],
+        actions: [{ kind: 'page', name: 'p', url: 'https://example.com/p', timeoutMs: over }],
+      }),
+    ).toThrow();
   });
 
   it('keeps strict, retries and timeout on resolved configs', () => {
@@ -527,6 +563,15 @@ describe('API config', () => {
 
     expect(health.method).toBe('GET');
     expect(health.runs).toBe(1);
+  });
+
+  it('gives probes the shared default retries (the runner now honours them)', () => {
+    const config = configSchema.parse({
+      urls: ['https://example.com/'],
+      probe: [{ name: 'shell', command: 'echo' }],
+    });
+    const [probe] = resolveProbeTargets(config);
+    expect(probe.retries).toBe(config.retries);
   });
 
   it('applies a page auth block to the resolved page without changing the URL surface', () => {

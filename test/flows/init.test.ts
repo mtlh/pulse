@@ -98,6 +98,44 @@ describe('user flow: initialise a project', () => {
     expect(result.stderr).toContain('must use http:// or https://');
   });
 
+  it('rejects invalid audit flag values before launching Chrome', async () => {
+    const dir = await workspace();
+    await writeConfig(dir, {
+      preset: 'mobile',
+      runs: 1,
+      urls: ['https://example.com/'],
+      budgets: { lcp: { max: 2500 } },
+      report: { outDir: '.pulse' },
+    });
+
+    const cases: [string[], string][] = [
+      [['audit', '--preset', 'tablet'], '--preset must be'],
+      [['audit', '--runs', '0'], '--runs must be an integer between 1 and 10'],
+      [['audit', '--runs', 'abc'], '--runs must be an integer between 1 and 10'],
+      [['audit', '--runs', ''], '--runs must be an integer between 1 and 10'],
+      [['audit', '--retries', 'x'], '--retries must be an integer between 0 and 10'],
+      [['audit', '--timeout', '3600001'], '--timeout must be an integer between 1 and 3600000'],
+      [['audit', '--concurrency', '99'], '--concurrency must be an integer between 1 and 8'],
+      [['audit', '--warmup', 'sometimes'], '--warmup must be'],
+      [['audit', '--fail-on', 'shrug'], '--fail-on must be one of'],
+    ];
+
+    for (const [args, message] of cases) {
+      const result = await runCli(args, { cwd: dir });
+      expect(result.code, args.join(' ')).toBe(2);
+      expect(result.stderr, args.join(' ')).toContain(message);
+    }
+  });
+
+  it('refuses init with both positional URLs and --from', async () => {
+    const dir = await workspace();
+
+    const result = await runCli(['init', 'https://a.example/', '--from', 'https://b.example/'], { cwd: dir });
+
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain('not both');
+  });
+
   it('rejects a non-http --from URL before launching Chrome', async () => {
     const dir = await workspace();
 

@@ -3,6 +3,7 @@ import { resolveRequestHeaders } from './auth.js';
 import {
   actionBaselineKey,
   apiBaselineKey,
+  baselineEntryCount,
   baselineKey,
   baselinePath,
   lighthouseMajor,
@@ -52,14 +53,18 @@ export interface DoctorOptions {
 
 function checkNode(): DoctorCheck {
   const version = process.versions.node;
-  const major = Number.parseInt(version.split('.')[0] ?? '', 10);
-  if (Number.isFinite(major) && major >= 20) {
+  const [majorRaw, minorRaw] = version.split('.');
+  const major = Number.parseInt(majorRaw, 10);
+  const minor = Number.parseInt(minorRaw, 10);
+  // Mirrors `engines` in package.json (>=22.19.0, Lighthouse 13's floor).
+  const supported = major > 22 || (major === 22 && minor >= 19);
+  if (supported) {
     return { name: 'node', status: 'pass', detail: `v${version}` };
   }
   return {
     name: 'node',
     status: 'fail',
-    detail: `v${version}; Pulse requires Node.js 20 or newer`,
+    detail: `v${version}; Pulse requires Node.js >=22.19.0`,
   };
 }
 
@@ -165,12 +170,14 @@ async function inspectBaseline(path: string): Promise<{ check: DoctorCheck; base
     const uiCount = Object.keys(baseline.results).length;
     const apiCount = Object.keys(baseline.apiResults ?? {}).length;
     const probeCount = Object.keys(baseline.probeResults ?? {}).length;
-    const count = uiCount + apiCount + probeCount;
+    const actionCount = Object.keys(baseline.actionResults ?? {}).length;
+    const count = baselineEntryCount(baseline);
     const version = rawVersion === 1 ? 'version 1 (migrated in memory)' : `version ${String(rawVersion)}`;
     const parts = [
       uiCount > 0 ? `${uiCount} URL` : null,
       apiCount > 0 ? `${apiCount} API` : null,
       probeCount > 0 ? `${probeCount} probe` : null,
+      actionCount > 0 ? `${actionCount} action` : null,
     ].filter(Boolean);
     const breakdown = parts.length > 0 ? ` (${parts.join(', ')})` : '';
     return {
@@ -226,67 +233,73 @@ function checkTargets(
   });
 }
 
-function checkApiTargets(config: PulseConfig, baseline: BaselineFile): DoctorCheck[] {
-  return resolveApiTargets(config).map((target) => {
-    const key = apiBaselineKey(target.method, target.url);
-    const name = `baseline api ${target.method} ${target.url}`;
-    const entry = baseline.apiResults?.[key];
+interface BaselineTargetSpec {
+  key: string;
+  name: string;
+  /** Why a present entry does not describe the target, or undefined when it matches. */
+  mismatch?: string;
+}
 
-    if (!entry) {
-      return { name, status: 'warn', detail: `no baseline entry for ${key}` };
-    }
-    if (entry.runs !== target.runs) {
-      return {
-        name,
-        status: 'fail',
-        detail: `entry has ${entry.runs} run${entry.runs === 1 ? '' : 's'}; config expects ${target.runs}`,
-      };
-    }
-
-    return { name, status: 'pass', detail: key };
+/**
+ * The shared per-kind baseline check: warn when absent, fail with the
+ * mismatch detail when present-but-incomparable, pass with the key.
+ */
+function checkBaselineEntries(specs: ({ entry: unknown } & BaselineTargetSpec)[]): DoctorCheck[] {
+  return specs.map((spec) => {
+    if (!spec.entry) return { name: spec.name, status: 'warn', detail: `no baseline entry for ${spec.key}` };
+    if (spec.mismatch) return { name: spec.name, status: 'fail', detail: spec.mismatch };
+    return { name: spec.name, status: 'pass', detail: spec.key };
   });
+}
+
+function runsMismatch(entryRuns: number, targetRuns: number): string | undefined {
+  return entryRuns === targetRuns
+    ? undefined
+    : `entry has ${entryRuns} run${entryRuns === 1 ? '' : 's'}; config expects ${targetRuns}`;
+}
+
+function checkApiTargets(config: PulseConfig, baseline: BaselineFile): DoctorCheck[] {
+  return checkBaselineEntries(
+    resolveApiTargets(config).map((target) => {
+      const key = apiBaselineKey(target.method, target.url);
+      const entry = baseline.apiResults?.[key];
+      return {
+        key,
+        name: `baseline api ${target.method} ${target.url}`,
+        entry,
+        mismatch: entry ? runsMismatch(entry.runs, target.runs) : undefined,
+      };
+    }),
+  );
 }
 
 function checkProbeTargets(config: PulseConfig, baseline: BaselineFile): DoctorCheck[] {
-  return resolveProbeTargets(config).map((target) => {
-    const key = probeBaselineKey(target.name);
-    const name = `baseline probe ${target.name}`;
-    const entry = baseline.probeResults?.[key];
-
-    if (!entry) {
-      return { name, status: 'warn', detail: `no baseline entry for ${key}` };
-    }
-    if (entry.runs !== target.runs) {
+  return checkBaselineEntries(
+    resolveProbeTargets(config).map((target) => {
+      const key = probeBaselineKey(target.name);
+      const entry = baseline.probeResults?.[key];
       return {
-        name,
-        status: 'fail',
-        detail: `entry has ${entry.runs} run${entry.runs === 1 ? '' : 's'}; config expects ${target.runs}`,
+        key,
+        name: `baseline probe ${target.name}`,
+        entry,
+        mismatch: entry ? runsMismatch(entry.runs, target.runs) : undefined,
       };
-    }
-
-    return { name, status: 'pass', detail: key };
-  });
+    }),
+  );
 }
 
 function checkActionTargets(config: PulseConfig, baseline: BaselineFile): DoctorCheck[] {
-  return resolveActions(config).map((target) => {
-    const key = actionBaselineKey(target.name);
-    const name = `baseline action ${target.name}`;
-    const entry = baseline.actionResults?.[key];
-
-    if (!entry) {
-      return { name, status: 'warn', detail: `no baseline entry for ${key}` };
-    }
-    if (entry.kind !== target.kind || entry.runs !== target.runs) {
-      return {
-        name,
-        status: 'fail',
-        detail: `entry is ${entry.kind}, ${entry.runs} run${entry.runs === 1 ? '' : 's'}; config expects ${target.kind}, ${target.runs}`,
-      };
-    }
-
-    return { name, status: 'pass', detail: key };
-  });
+  return checkBaselineEntries(
+    resolveActions(config).map((target) => {
+      const key = actionBaselineKey(target.name);
+      const entry = baseline.actionResults?.[key];
+      const mismatch =
+        entry && (entry.kind !== target.kind || entry.runs !== target.runs)
+          ? `entry is ${entry.kind}, ${entry.runs} run${entry.runs === 1 ? '' : 's'}; config expects ${target.kind}, ${target.runs}`
+          : undefined;
+      return { key, name: `baseline action ${target.name}`, entry, mismatch };
+    }),
+  );
 }
 
 export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResult> {

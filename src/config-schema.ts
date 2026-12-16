@@ -1,14 +1,8 @@
 import type { z as ZodTypes } from 'zod';
 import { AUDIT_METRICS, API_METRICS, PROBE_METRICS, type UnitParser } from './metrics.js';
-import type {
-  ActionBudgetSet,
-  ApiBudgetSet,
-  BudgetSet,
-  ConfigAction,
-  HttpMethod,
-  ProbeBudgetSet,
-} from './types.js';
-import { DEFAULT_CONCURRENCY, DEFAULT_TIMEOUT_MS } from './util/defaults.js';
+import { HTTP_METHODS, PRESETS } from './types.js';
+import type { ActionBudgetSet, ApiBudgetSet, BudgetSet, ConfigAction, ProbeBudgetSet } from './types.js';
+import { DEFAULT_CONCURRENCY, DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS } from './util/defaults.js';
 import { parseBytes, parseCount, parseDuration, parsePercent } from './util/units.js';
 
 /**
@@ -47,23 +41,19 @@ export function defaultActionBudgets(): ActionBudgetSet {
   };
 }
 
-const HTTP_METHODS = [
-  'GET',
-  'HEAD',
-  'POST',
-  'PUT',
-  'PATCH',
-  'DELETE',
-  'OPTIONS',
-] as const satisfies readonly HttpMethod[];
-
 export function buildConfigSchema(z: ZodModule) {
-  const metricBudgetSchema = (parseMax: UnitParser) =>
+  const severitySchema = z.enum(['error', 'warn']);
+  const presetSchema = z.enum(PRESETS);
+  const timeoutMsSchema = z.number().int().positive().max(MAX_TIMEOUT_MS);
+  const runsSchema = (max: number) => z.number().int().min(1).max(max);
+
+  const metricBudgetSchema = (parseMax: UnitParser, extraShape: ZodTypes.ZodRawShape = {}) =>
     z
       .object({
         max: z.preprocess(parseMax, z.number().nonnegative()).optional(),
         regression: z.preprocess(parsePercent, z.number().nonnegative().max(100)).optional(),
-        severity: z.enum(['error', 'warn']).optional(),
+        severity: severitySchema.optional(),
+        ...extraShape,
       })
       .strict()
       .refine((rule) => rule.max !== undefined || rule.regression !== undefined, {
@@ -83,7 +73,7 @@ export function buildConfigSchema(z: ZodModule) {
 
   const a11yBudgetSchema = z
     .object({
-      severity: z.enum(['error', 'warn']).optional(),
+      severity: severitySchema.optional(),
       maxViolations: countSchema.optional(),
       maxNew: countSchema.optional(),
       maxNewByImpact: impactBudgetSchema.optional(),
@@ -171,18 +161,10 @@ export function buildConfigSchema(z: ZodModule) {
     return duration === value ? parseBytes(value) : duration;
   }
 
-  const actionBudgetRuleSchema = z
-    .object({
-      max: z.preprocess(parseActionMax, z.number().nonnegative()).optional(),
-      regression: z.preprocess(parsePercent, z.number().nonnegative().max(100)).optional(),
-      severity: z.enum(['error', 'warn']).optional(),
-      label: z.string().min(1).optional(),
-      format: z.enum(['ms', 'score', 'bytes', 'count']).optional(),
-    })
-    .strict()
-    .refine((rule) => rule.max !== undefined || rule.regression !== undefined, {
-      error: 'A budget rule must set max or regression.',
-    });
+  const actionBudgetRuleSchema = metricBudgetSchema(parseActionMax, {
+    label: z.string().min(1).optional(),
+    format: z.enum(['ms', 'score', 'bytes', 'count']).optional(),
+  });
 
   const actionBudgetsSchema = z.record(
     z.string().min(1),
@@ -237,8 +219,8 @@ export function buildConfigSchema(z: ZodModule) {
       args: z.array(z.string()).optional(),
       env: z.record(z.string(), z.string()).optional(),
       cwd: z.string().min(1).optional(),
-      runs: z.number().int().min(1).max(20).optional(),
-      timeoutMs: z.number().int().positive().optional(),
+      runs: runsSchema(20).optional(),
+      timeoutMs: timeoutMsSchema.optional(),
       freshProfile: z.boolean().optional(),
       trace: probeTraceSchema.optional(),
       waitForMarks: z.array(z.string().min(1)).min(1).optional(),
@@ -253,8 +235,8 @@ export function buildConfigSchema(z: ZodModule) {
       headers: z.record(z.string(), z.string()).optional(),
       body: z.string().optional(),
       auth: authSchema.optional(),
-      runs: z.number().int().min(1).max(10).optional(),
-      timeoutMs: z.number().int().positive().optional(),
+      runs: runsSchema(10).optional(),
+      timeoutMs: timeoutMsSchema.optional(),
       expectStatus: z.union([statusCodeSchema, z.array(statusCodeSchema).min(1)]).optional(),
       budgets: apiBudgetsSchema.optional(),
     })
@@ -270,8 +252,9 @@ export function buildConfigSchema(z: ZodModule) {
   const pageTargetSchema = z
     .object({
       url: auditUrlSchema,
-      preset: z.enum(['mobile', 'desktop']).optional(),
-      runs: z.number().int().min(1).max(10).optional(),
+      preset: presetSchema.optional(),
+      runs: runsSchema(10).optional(),
+      timeoutMs: timeoutMsSchema.optional(),
       auth: authSchema.optional(),
       budgets: budgetsSchema.optional(),
       expect: pageExpectationSchema.optional(),
@@ -286,8 +269,8 @@ export function buildConfigSchema(z: ZodModule) {
       'Action names must start alphanumeric and contain only letters, digits, "-" or "_".',
     );
 
-  const actionRunsSchema = z.number().int().min(1).max(20).optional();
-  const actionTimeoutSchema = z.number().int().positive().optional();
+  const actionRunsSchema = runsSchema(20).optional();
+  const actionTimeoutSchema = timeoutMsSchema.optional();
   const metricNameSchema = z.string().min(1).optional();
 
   const uiStepSchema = z.discriminatedUnion('action', [
@@ -383,11 +366,11 @@ export function buildConfigSchema(z: ZodModule) {
       label: z.string().min(1).optional(),
       kind: z.literal('ui'),
       url: auditUrlSchema,
-      preset: z.enum(['mobile', 'desktop']).optional(),
+      preset: presetSchema.optional(),
       auth: authSchema.optional(),
       expect: pageExpectationSchema.optional(),
       steps: z.array(uiStepSchema).min(1),
-      runs: z.number().int().min(1).max(10).optional(),
+      runs: runsSchema(10).optional(),
       timeoutMs: actionTimeoutSchema,
       budgets: actionBudgetsSchema.optional(),
     })
@@ -418,13 +401,14 @@ export function buildConfigSchema(z: ZodModule) {
 
   return z
     .object({
-      preset: z.enum(['mobile', 'desktop']).default('mobile'),
-      runs: z.number().int().min(1).max(10).default(3),
+      preset: presetSchema.default('mobile'),
+      runs: runsSchema(10).default(3),
       strict: z.boolean().default(false),
       retries: z.number().int().nonnegative().max(10).default(1),
-      timeoutMs: z.number().int().positive().default(DEFAULT_TIMEOUT_MS),
+      timeoutMs: timeoutMsSchema.default(DEFAULT_TIMEOUT_MS),
       warmup: z.enum(['full', 'navigate', 'none']).default('navigate'),
       concurrency: z.number().int().min(1).max(8).default(DEFAULT_CONCURRENCY),
+      expect: pageExpectationSchema.optional(),
       urls: z.array(z.union([auditUrlSchema, pageTargetSchema])).default([]),
       budgets: budgetsSchema.default({}),
       probe: z.array(probeTargetSchema).default([]),

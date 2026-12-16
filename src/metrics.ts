@@ -231,6 +231,9 @@ export const API_METRICS = [
 
 export type ApiMetricDefinition = (typeof API_METRICS)[number];
 
+/** Every budgetable API metric key, in report order (`status` is gated separately). */
+export const API_METRIC_KEYS = API_METRICS.map((metric) => metric.key) as ApiMetricKey[];
+
 /**
  * External-probe metrics (an Electron shell is the motivating case), in
  * milestone order. They share the registry shape — labels, formats, parsers
