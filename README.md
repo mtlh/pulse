@@ -2,9 +2,11 @@
 
 **Performance, accessibility and page-weight budgets that survive CI.**
 
-Pulse audits a deployed URL, compares the result to your last green `main` build, and fails
-the pull request only when something got worse — with a report that names the element,
-request or axe rule responsible.
+Pulse audits the build under test (in CI: the branch built and served locally), compares the
+result to a baseline recorded from the merged `main` build, and fails the pull request only
+when something got worse — with a report that names the element, request or axe rule
+responsible. See [docs/ci.md](docs/ci.md) for the CI pattern; auditing production from a PR
+cannot work, because the branch's changes are not deployed yet.
 
 > **Status: v0.3.0 is the current release.** Install/run with
 > `npx @mtlh/pulse-audit@0.3.0`. It adds consumer-defined actions (UI step sequences, timed
@@ -563,11 +565,19 @@ version is independent of the baseline format.
 
 ## Use in CI
 
-Pulse is a CLI, so it works in any runner that has Node and Chrome:
+> **Build the branch; never audit production from a PR.** A pull-request job that audits the
+> deployed site measures the previous release — the branch's regressions are not in it yet, so
+> they pass. The gate that works compares two local builds on the same runner class:
+> a job on `main` records the baseline from the merged `main` build, and the PR job builds the
+> branch, serves it on localhost, and compares against that baseline without ever updating it.
+> [docs/ci.md](docs/ci.md) is the canonical setup, with copy-paste workflows for both jobs,
+> the Electron/exe variant, and the anti-patterns to avoid.
+
+Pulse is a CLI, so it works in any runner that has Node and Chrome. Two flags carry most CI
+jobs:
 
 ```yaml
-- run: npx @mtlh/pulse-audit@0.3.0 doctor --skip-network
-- run: npx @mtlh/pulse-audit@0.3.0 audit --runs 3 --summary "$GITHUB_STEP_SUMMARY" --github-output
+- run: npx @mtlh/pulse-audit@0.3.0 audit --summary "$GITHUB_STEP_SUMMARY" --github-output
 ```
 
 `--github-output` appends `report-path`, `failed`, `failed-count`, `warned-count` and
@@ -576,10 +586,9 @@ result. `failed` is true when any check failed or any URL could not be audited. 
 contains a newline (a report path comes from the config, which a pull request can edit) is
 written with GitHub's delimiter syntax, so it cannot forge or replace another output.
 
-On the default branch, add `--update-baseline` and keep `.pulse/baseline.json` between runs
-(the CLI writes it; upload it as an artifact or cache it however your CI prefers). Pull-request
-runs compare against that file and exit non-zero on regressions or new accessibility debt.
-Use `pulse baseline prune` when a URL leaves the config.
+Auditing the deployed site still has a place — as a post-deploy **smoke check** on absolute
+budgets, labelled as such. It is not the PR gate. Use `pulse baseline prune` when a URL
+leaves the config.
 
 ## Releasing
 
