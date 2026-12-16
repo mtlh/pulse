@@ -253,6 +253,22 @@ program
   .option('--warmup <mode>', 'warm-up before measured runs: navigate, full or none')
   .option('--concurrency <n>', 'audit up to n page URLs at once; runs for one URL stay sequential')
   .option(
+    '--base-url <origin>',
+    'fetch page, API and UI targets from this origin while keeping canonical config URLs as baseline keys',
+  )
+  .option(
+    '--require-baseline',
+    'fail before auditing when a configured target has no comparable baseline entry',
+  )
+  .option(
+    '--start <command>',
+    'start a local server with this shell command before auditing and stop it afterwards',
+  )
+  .option(
+    '--wait-for <url>',
+    'wait for this URL to respond before auditing (required with --start; may be used alone for an external server)',
+  )
+  .option(
     '--fast',
     'cheap local pre-check: skip Lighthouse when a11y and size budgets are unchanged (never updates a baseline)',
   )
@@ -276,6 +292,10 @@ program
         timeout?: string;
         warmup?: string;
         concurrency?: string;
+        baseUrl?: string;
+        requireBaseline?: boolean;
+        start?: string;
+        waitFor?: string;
         fast?: boolean;
         githubOutput?: boolean;
         updateBaseline?: boolean;
@@ -301,6 +321,7 @@ program
           comparableApiBaseline,
           comparableBaseline,
           comparableProbeBaseline,
+          lighthouseMajor,
           mergeBaseline,
           probeBaselineKey,
           readBaseline,
@@ -314,6 +335,8 @@ program
         { printReport },
         { auditTargets, createAuditSession },
         { decideFastPath, fastAuditResult, installedLighthouseVersion, measureFast },
+        { canonicalizeFromBase, parseBaseUrl, rewriteUiActionForBaseUrl, rewriteUrlToBase },
+        { startServer, waitForUrl },
       ] = await Promise.all([
         import('./actions.js'),
         import('./api.js'),
@@ -327,9 +350,21 @@ program
         import('./reporters/terminal.js'),
         import('./runner.js'),
         import('./fast.js'),
+        import('./base-url.js'),
+        import('./server.js'),
       ]);
 
       if (url !== undefined) assertHttpUrl(url);
+      if (options.requireBaseline && options.updateBaseline) {
+        throw new Error(
+          '--require-baseline cannot be combined with --update-baseline: a job must not record the baseline it compares against.',
+        );
+      }
+      if (options.start !== undefined && options.waitFor === undefined) {
+        throw new Error('--start requires --wait-for <url> so Pulse knows when the server is ready.');
+      }
+      if (options.waitFor !== undefined) assertHttpUrl(options.waitFor);
+      const baseUrl = options.baseUrl !== undefined ? parseBaseUrl(options.baseUrl) : undefined;
       const config: PulseConfig = await loadConfig(options.config);
 
       const runs = parseRuns(options.runs);
@@ -401,6 +436,75 @@ program
       const baselineFile = options.baseline ?? baselinePath(config.report.outDir);
       const baseline = await readBaseline(baselineFile);
 
+      // A PR job that silently loses main's baseline degrades to absolute
+      // budgets only and can pass while regressing. Check every target up
+      // front, before any browser or --start server is launched.
+      if (options.requireBaseline) {
+        const unusable: string[] = [];
+        const currentMajor = lighthouseMajor(installedLighthouseVersion());
+        for (const page of pages) {
+          const pageUrl = targetUrl(page);
+          const key = baselineKey(page.preset, pageUrl);
+          const entry = baselineEntry(baseline.results, key);
+          if (!entry) {
+            unusable.push(`page ${page.preset} ${pageUrl}: no baseline entry for "${key}"`);
+            continue;
+          }
+          if (entry.preset !== page.preset || entry.runs !== page.runs) {
+            unusable.push(
+              `page ${page.preset} ${pageUrl}: baseline is ${entry.preset}, ${entry.runs} run${entry.runs === 1 ? '' : 's'}; config expects ${page.preset}, ${page.runs}`,
+            );
+            continue;
+          }
+          const entryMajor = lighthouseMajor(entry.lighthouseVersion);
+          if (entryMajor !== null && currentMajor !== null && entryMajor !== currentMajor) {
+            unusable.push(
+              `page ${page.preset} ${pageUrl}: baseline was captured with Lighthouse ${entry.lighthouseVersion}; current Lighthouse is major ${currentMajor}, so it would be ignored`,
+            );
+          }
+        }
+        for (const target of apiTargets) {
+          const key = apiBaselineKey(target.method, target.url);
+          const entry = baseline.apiResults?.[key];
+          if (!entry) {
+            unusable.push(`api ${target.method} ${target.url}: no baseline entry for "${key}"`);
+          } else if (entry.method !== target.method || entry.runs !== target.runs) {
+            unusable.push(
+              `api ${target.method} ${target.url}: baseline is ${entry.method}, ${entry.runs} run${entry.runs === 1 ? '' : 's'}; config expects ${target.method}, ${target.runs}`,
+            );
+          }
+        }
+        for (const target of probeTargets) {
+          const key = probeBaselineKey(target.name);
+          const entry = baseline.probeResults?.[key];
+          if (!entry) {
+            unusable.push(`probe ${target.name}: no baseline entry for "${key}"`);
+          } else if (entry.runs !== target.runs) {
+            unusable.push(
+              `probe ${target.name}: baseline has ${entry.runs} run${entry.runs === 1 ? '' : 's'}; config expects ${target.runs}`,
+            );
+          }
+        }
+        for (const target of actionTargets) {
+          const key = actionBaselineKey(target.name);
+          const entry = baseline.actionResults?.[key];
+          if (!entry) {
+            unusable.push(`${target.kind} action ${target.name}: no baseline entry for "${key}"`);
+          } else if (entry.kind !== target.kind || entry.runs !== target.runs) {
+            unusable.push(
+              `${target.kind} action ${target.name}: baseline is ${entry.kind}, ${entry.runs} run${entry.runs === 1 ? '' : 's'}; config expects ${target.kind}, ${target.runs}`,
+            );
+          }
+        }
+        if (unusable.length > 0) {
+          throw new Error(
+            `Missing or unusable baseline for --require-baseline (${baselineFile}):\n` +
+              unusable.map((item) => `  - ${item}`).join('\n') +
+              '\nRun "pulse audit --update-baseline" on the main branch and make that baseline available to this job (see docs/ci.md).',
+          );
+        }
+      }
+
       if (baselineEntryCount(baseline) === 0) {
         warn(
           `No baseline at ${baselineFile}. Absolute budgets still apply; use --update-baseline to establish one.`,
@@ -448,6 +552,7 @@ program
           auth: page.auth,
           expect: page.expect,
           warmup: page.warmup,
+          ...(baseUrl !== undefined ? { baseUrl } : {}),
         };
 
         if (!useFast) {
@@ -458,15 +563,28 @@ program
           url: pageUrl,
           audit: async (session: AuditSession) => {
             try {
+              const fetchUrl = baseUrl !== undefined ? rewriteUrlToBase(pageUrl, baseUrl) : pageUrl;
               const precheck = await measureFast({
-                url: pageUrl,
+                url: fetchUrl,
                 chromePort: session.port,
                 auth: page.auth,
                 timeoutMs: page.timeoutMs ?? config.timeoutMs ?? DEFAULT_TIMEOUT_MS,
                 expectTextIncludes: page.expect?.textIncludes,
               });
+              const measurement =
+                baseUrl !== undefined
+                  ? {
+                      ...precheck.measurement,
+                      url: pageUrl,
+                      ...(precheck.measurement.finalUrl
+                        ? {
+                            finalUrl: canonicalizeFromBase(precheck.measurement.finalUrl, baseUrl, pageUrl),
+                          }
+                        : {}),
+                    }
+                  : precheck.measurement;
               const decision = decideFastPath({
-                measurement: precheck.measurement,
+                measurement,
                 baseline: rawBaseline ?? null,
                 config: page,
                 lighthouseVersion: installedLighthouseVersion(),
@@ -475,12 +593,7 @@ program
               if (decision.useFast) {
                 progress(`fast pre-check passed for ${pageUrl} (axe ${precheck.axeVersion})`);
                 return {
-                  result: fastAuditResult(
-                    precheck.measurement,
-                    page,
-                    decision.enforcedBudgets,
-                    rawBaseline ?? null,
-                  ),
+                  result: fastAuditResult(measurement, page, decision.enforcedBudgets, rawBaseline ?? null),
                   method: 'fast' as const,
                   enforcedBudgets: decision.enforcedBudgets,
                 };
@@ -518,174 +631,204 @@ program
       process.once('SIGINT', onSignal);
       process.once('SIGTERM', onSignal);
 
+      let server: Awaited<ReturnType<typeof startServer>> | undefined;
       try {
-        if (pageTargets.length > 0) {
-          if (effectiveConcurrency === 1) {
-            try {
-              session = await createAuditSession();
-            } catch (error) {
-              for (const page of pages) errors.push({ url: targetUrl(page), message: errorMessage(error) });
+        // Start (or wait for) the local server only after config validation and
+        // the --require-baseline check, so those fail fast without a child
+        // process. The outer finally always stops it, including on interrupt.
+        if (options.start !== undefined) {
+          progress(`starting local server: ${options.start}`);
+          server = await startServer(options.start, options.waitFor ?? '', {
+            cwd: process.cwd(),
+            env: process.env,
+            signal: abort.signal,
+          });
+          progress(`server ready: ${options.waitFor ?? ''}`);
+        } else if (options.waitFor !== undefined) {
+          progress(`waiting for ${options.waitFor}…`);
+          await waitForUrl(options.waitFor, { signal: abort.signal });
+        }
+
+        try {
+          if (pageTargets.length > 0) {
+            if (effectiveConcurrency === 1) {
+              try {
+                session = await createAuditSession();
+              } catch (error) {
+                for (const page of pages) errors.push({ url: targetUrl(page), message: errorMessage(error) });
+              }
+            }
+
+            if ((session || effectiveConcurrency > 1) && !abort.signal.aborted) {
+              outcomes = await auditTargets(session, pageTargets, {
+                concurrency: effectiveConcurrency,
+                signal: abort.signal,
+                onProgress: reportProgress,
+                onTargetStart: (target) => {
+                  const page = pages[pageTargets.indexOf(target)];
+                  progress(
+                    `auditing ${target.url} (${page.preset}, ${page.runs} run${page.runs === 1 ? '' : 's'}, ${page.warmup ?? 'navigate'} warm-up)…`,
+                  );
+                },
+              });
             }
           }
+        } finally {
+          // The signal handlers stay registered after the page phase: an
+          // interrupt during API/probe/action targets must also stop the
+          // audit (checked between targets below) instead of dying abruptly
+          // with no report and orphaned child processes.
+          if (session) await session.close();
+        }
 
-          if ((session || effectiveConcurrency > 1) && !abort.signal.aborted) {
-            outcomes = await auditTargets(session, pageTargets, {
-              concurrency: effectiveConcurrency,
-              signal: abort.signal,
-              onProgress: reportProgress,
-              onTargetStart: (target) => {
-                const page = pages[pageTargets.indexOf(target)];
-                progress(
-                  `auditing ${target.url} (${page.preset}, ${page.runs} run${page.runs === 1 ? '' : 's'}, ${page.warmup ?? 'navigate'} warm-up)…`,
-                );
-              },
+        if (abort.signal.aborted) {
+          console.error(pc.yellow('Audit interrupted; browsers closed.'));
+          process.exitCode = 130;
+          return;
+        }
+
+        for (let index = 0; index < outcomes.length; index += 1) {
+          const outcome = outcomes[index];
+          const page = pages[index];
+
+          if (outcome.status === 'error') {
+            errors.push({ url: outcome.url, message: outcome.error });
+            continue;
+          }
+
+          const raw = baselineEntry(baseline.results, baselineKey(page.preset, outcome.url));
+          const comparable = comparableBaseline(raw, outcome.result);
+          if (raw && !comparable) {
+            warn(
+              `Ignoring baseline for ${outcome.url}: preset, run count or Lighthouse version changed (${page.preset}).`,
+            );
+          }
+
+          inputs.push({
+            result: outcome.result,
+            baseline: comparable,
+            config: page,
+            method: outcome.method,
+            enforcedBudgets: outcome.enforcedBudgets,
+          });
+        }
+
+        for (const target of apiTargets) {
+          if (isInterrupted()) break;
+          const label = `${target.method} ${target.url}`;
+          progress(`auditing API ${label} (${target.runs} run${target.runs === 1 ? '' : 's'})…`);
+
+          try {
+            const fetchTarget =
+              baseUrl !== undefined ? { ...target, url: rewriteUrlToBase(target.url, baseUrl) } : target;
+            const audited = await runApiAudit(fetchTarget);
+            // Keep the canonical URL so reports and baseline keys stay
+            // origin-independent.
+            const result = baseUrl !== undefined ? { ...audited, url: target.url } : audited;
+            const raw = baseline.apiResults?.[apiBaselineKey(target.method, target.url)];
+            const comparable = comparableApiBaseline(raw, result);
+            if (raw && !comparable) {
+              warn(
+                `Ignoring API baseline for ${label}: the measured run count changed (${raw.runs} -> ${result.runs}).`,
+              );
+            }
+
+            apiInputs.push({
+              result,
+              baseline: comparable,
+              budgets: target.budgets,
+              strict: config.strict,
+              expectStatus: target.expectStatus,
+            });
+          } catch (error) {
+            errors.push({
+              url: label,
+              message: errorMessage(error),
             });
           }
         }
-      } finally {
-        // The signal handlers stay registered after the page phase: an
-        // interrupt during API/probe/action targets must also stop the
-        // audit (checked between targets below) instead of dying abruptly
-        // with no report and orphaned child processes.
-        if (session) await session.close();
-      }
 
-      if (abort.signal.aborted) {
+        for (const target of probeTargets) {
+          if (isInterrupted()) break;
+          const label = `probe ${target.name}`;
+          progress(
+            `auditing probe ${target.name}${target.url ? ` (${target.url})` : ''} (${target.runs} run${
+              target.runs === 1 ? '' : 's'
+            })…`,
+          );
+
+          try {
+            const result = await runProbeAudit(target);
+            const raw = baseline.probeResults?.[probeBaselineKey(target.name)];
+            const comparable = comparableProbeBaseline(raw, result);
+            if (raw && !comparable) {
+              warn(
+                `Ignoring probe baseline for ${label}: the measured run count changed (${raw.runs} -> ${result.runs}).`,
+              );
+            }
+
+            probeInputs.push({
+              result,
+              baseline: comparable,
+              budgets: target.budgets,
+              strict: config.strict,
+            });
+          } catch (error) {
+            errors.push({
+              url: label,
+              message: errorMessage(error),
+            });
+          }
+        }
+
+        for (const target of actionTargets) {
+          if (isInterrupted()) break;
+          const label = `${target.kind} action ${target.name}`;
+          progress(
+            `auditing ${label}${target.url ? ` (${target.url})` : ''} (${target.runs} run${
+              target.runs === 1 ? '' : 's'
+            })…`,
+          );
+
+          try {
+            const runTarget = baseUrl !== undefined ? rewriteUiActionForBaseUrl(target, baseUrl) : target;
+            const audited =
+              runTarget.kind === 'ui' ? await runUiAction(runTarget) : await runCommandAction(runTarget);
+            const result =
+              baseUrl !== undefined && target.kind === 'ui' && target.url !== undefined
+                ? { ...audited, url: target.url }
+                : audited;
+            const raw = baseline.actionResults?.[actionBaselineKey(target.name)];
+            const comparable = comparableActionBaseline(raw, result);
+            if (raw && !comparable) {
+              warn(
+                `Ignoring action baseline for ${label}: kind or measured run count changed (${raw.runs} -> ${result.runs}).`,
+              );
+            }
+
+            actionInputs.push({
+              result,
+              baseline: comparable,
+              budgets: target.budgets,
+              strict: config.strict,
+            });
+          } catch (error) {
+            errors.push({
+              url: label,
+              message: errorMessage(error),
+            });
+          }
+        }
+
+        if (isInterrupted()) {
+          console.error(pc.yellow('Audit interrupted; browsers closed.'));
+          process.exitCode = 130;
+          return;
+        }
+      } finally {
+        if (server) await server.stop();
         process.removeListener('SIGINT', onSignal);
         process.removeListener('SIGTERM', onSignal);
-        console.error(pc.yellow('Audit interrupted; browsers closed.'));
-        process.exitCode = 130;
-        return;
-      }
-
-      for (let index = 0; index < outcomes.length; index += 1) {
-        const outcome = outcomes[index];
-        const page = pages[index];
-
-        if (outcome.status === 'error') {
-          errors.push({ url: outcome.url, message: outcome.error });
-          continue;
-        }
-
-        const raw = baselineEntry(baseline.results, baselineKey(page.preset, outcome.url));
-        const comparable = comparableBaseline(raw, outcome.result);
-        if (raw && !comparable) {
-          warn(
-            `Ignoring baseline for ${outcome.url}: preset, run count or Lighthouse version changed (${page.preset}).`,
-          );
-        }
-
-        inputs.push({
-          result: outcome.result,
-          baseline: comparable,
-          config: page,
-          method: outcome.method,
-          enforcedBudgets: outcome.enforcedBudgets,
-        });
-      }
-
-      for (const target of apiTargets) {
-        if (isInterrupted()) break;
-        const label = `${target.method} ${target.url}`;
-        progress(`auditing API ${label} (${target.runs} run${target.runs === 1 ? '' : 's'})…`);
-
-        try {
-          const result = await runApiAudit(target);
-          const raw = baseline.apiResults?.[apiBaselineKey(target.method, target.url)];
-          const comparable = comparableApiBaseline(raw, result);
-          if (raw && !comparable) {
-            warn(
-              `Ignoring API baseline for ${label}: the measured run count changed (${raw.runs} -> ${result.runs}).`,
-            );
-          }
-
-          apiInputs.push({
-            result,
-            baseline: comparable,
-            budgets: target.budgets,
-            strict: config.strict,
-            expectStatus: target.expectStatus,
-          });
-        } catch (error) {
-          errors.push({
-            url: label,
-            message: errorMessage(error),
-          });
-        }
-      }
-
-      for (const target of probeTargets) {
-        if (isInterrupted()) break;
-        const label = `probe ${target.name}`;
-        progress(
-          `auditing probe ${target.name}${target.url ? ` (${target.url})` : ''} (${target.runs} run${
-            target.runs === 1 ? '' : 's'
-          })…`,
-        );
-
-        try {
-          const result = await runProbeAudit(target);
-          const raw = baseline.probeResults?.[probeBaselineKey(target.name)];
-          const comparable = comparableProbeBaseline(raw, result);
-          if (raw && !comparable) {
-            warn(
-              `Ignoring probe baseline for ${label}: the measured run count changed (${raw.runs} -> ${result.runs}).`,
-            );
-          }
-
-          probeInputs.push({
-            result,
-            baseline: comparable,
-            budgets: target.budgets,
-            strict: config.strict,
-          });
-        } catch (error) {
-          errors.push({
-            url: label,
-            message: errorMessage(error),
-          });
-        }
-      }
-
-      for (const target of actionTargets) {
-        if (isInterrupted()) break;
-        const label = `${target.kind} action ${target.name}`;
-        progress(
-          `auditing ${label}${target.url ? ` (${target.url})` : ''} (${target.runs} run${
-            target.runs === 1 ? '' : 's'
-          })…`,
-        );
-
-        try {
-          const result = target.kind === 'ui' ? await runUiAction(target) : await runCommandAction(target);
-          const raw = baseline.actionResults?.[actionBaselineKey(target.name)];
-          const comparable = comparableActionBaseline(raw, result);
-          if (raw && !comparable) {
-            warn(
-              `Ignoring action baseline for ${label}: kind or measured run count changed (${raw.runs} -> ${result.runs}).`,
-            );
-          }
-
-          actionInputs.push({
-            result,
-            baseline: comparable,
-            budgets: target.budgets,
-            strict: config.strict,
-          });
-        } catch (error) {
-          errors.push({
-            url: label,
-            message: errorMessage(error),
-          });
-        }
-      }
-
-      process.removeListener('SIGINT', onSignal);
-      process.removeListener('SIGTERM', onSignal);
-      if (isInterrupted()) {
-        console.error(pc.yellow('Audit interrupted; browsers closed.'));
-        process.exitCode = 130;
-        return;
       }
 
       const report = buildReport(inputs, apiInputs, probeInputs, actionInputs);

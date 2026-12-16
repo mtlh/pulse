@@ -1,5 +1,6 @@
 import type * as LighthouseNamespace from './lighthouse.js';
 import { resolveAuthHeaders } from './auth.js';
+import { canonicalizeFromBase, rewriteUrlToBase } from './base-url.js';
 import { chromeLaunchFlags, chromeSandbox, findChromeBinary, type ChromeSandbox } from './chrome.js';
 import { countViolationNodes, violationKey } from './compare.js';
 import { extractResult, worstImpact } from './extract.js';
@@ -131,6 +132,11 @@ export interface AuditOptions {
   /** Intended-page guard; `textIncludes` triggers one pre-run navigation probe. */
   expect?: PageExpectation;
   warmup?: WarmupMode;
+  /**
+   * Fetch every page from this origin instead of the configured one, while
+   * keeping the canonical URL in the result (and therefore the baseline key).
+   */
+  baseUrl?: string;
   /**
    * Called as the warm-up and each measured run start and finish. Long CI
    * audits otherwise look hung between the first log line and the report.
@@ -454,13 +460,17 @@ async function measureTarget(
   const extraHeaders = options.auth ? resolveAuthHeaders(options.auth) : undefined;
   const warmup = options.warmup ?? 'navigate';
   const onProgress = options.onProgress ?? (() => undefined);
+  // Navigation (and Lighthouse's same-origin measurements) use the fetch URL;
+  // the result keeps the canonical configured URL unless explicitly rewritten
+  // back for redirects.
+  const fetchUrl = options.baseUrl ? rewriteUrlToBase(url, options.baseUrl) : url;
 
   // The content expectation needs page text, which Lighthouse does not report.
   // Probe once up front, in the same browser and with the same auth headers.
   let intendedProbe: IntendedPageProbe | undefined;
   if (options.expect?.textIncludes !== undefined) {
     try {
-      intendedProbe = await probeIntendedPage(url, chromePort, extraHeaders);
+      intendedProbe = await probeIntendedPage(fetchUrl, chromePort, extraHeaders);
     } catch (error) {
       throw new Error(
         `Intended-page probe failed for ${url} (needed to check expect.textIncludes): ${errorMessage(error)}`,
@@ -473,10 +483,10 @@ async function measureTarget(
     const startedAt = Date.now();
     onProgress({ phase: 'warmup', url, status: 'start' });
     if (warmup === 'navigate') {
-      await warmUpNavigation(url, chromePort, extraHeaders);
+      await warmUpNavigation(fetchUrl, chromePort, extraHeaders);
     } else {
       // Legacy behaviour: pay for one discarded Lighthouse run.
-      await measureOnce(url, chromePort, options, 'warm-up', lighthouse, skipAudits, extraHeaders);
+      await measureOnce(fetchUrl, chromePort, options, 'warm-up', lighthouse, skipAudits, extraHeaders);
     }
     onProgress({ phase: 'warmup', url, status: 'done', durationMs: Date.now() - startedAt });
   }
@@ -488,7 +498,7 @@ async function measureTarget(
     onProgress({ phase: 'run', url, run: runLabel, runs: options.runs, status: 'start' });
     try {
       results.push(
-        await measureOnce(url, chromePort, options, runLabel, lighthouse, skipAudits, extraHeaders),
+        await measureOnce(fetchUrl, chromePort, options, runLabel, lighthouse, skipAudits, extraHeaders),
       );
     } catch (error) {
       onProgress({
@@ -512,14 +522,23 @@ async function measureTarget(
   }
 
   const medianResult = pickMedianRun(results);
+  const canonicalResult: AuditResult = options.baseUrl
+    ? {
+        ...medianResult,
+        url,
+        ...(medianResult.finalUrl
+          ? { finalUrl: canonicalizeFromBase(medianResult.finalUrl, options.baseUrl, url) }
+          : {}),
+      }
+    : medianResult;
   if (intendedProbe && options.expect?.textIncludes !== undefined) {
     return {
-      ...medianResult,
+      ...canonicalResult,
       documentTitle: intendedProbe.title || undefined,
       contentMatched: intendedProbe.text.includes(options.expect.textIncludes),
     };
   }
-  return medianResult;
+  return canonicalResult;
 }
 
 /**

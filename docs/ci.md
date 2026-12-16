@@ -3,7 +3,7 @@
 Pulse is a regression gate, and a regression gate only means something when both sides of the
 comparison ran the same kind of build in the same kind of environment. That gives three rules:
 
-1. **The PR job audits the PR branch's own build** — the web bundle served on localhost, or the
+1. **The PR job audits the PR branch's own build** — the web bundle served locally, or the
    packaged exe for a probe — never the deployed production site.
 2. **Only a job on `main` writes a baseline.** It builds merged `main` the same way, audits it
    locally, and stores the result as a workflow artifact.
@@ -21,7 +21,7 @@ push to main ──► pulse-baseline.yml ──build main──► serve localh
                                                     └─► artifact: pulse-baseline (baseline.json)
 
 pull_request ──► pulse-pr.yml ──build branch──► serve localhost:4173 ──► download pulse-baseline artifact
-                                                    └─► audit (no --update-baseline) ──► fail on regression
+                                                    └─► audit --require-baseline ──► fail on regression
 ```
 
 There is deliberately no composite action: Pulse ships as `npx @mtlh/pulse-audit` (see HANDOFF
@@ -34,12 +34,22 @@ baseline captured with one Pulse/Lighthouse major is ignored by another (see
 
 Keep production URLs in `.pulse.json`. They are the canonical paths a human audits locally
 (`pulse audit` on your laptop audits the live site, which is the right adoption flow), and the
-CI jobs rewrite only the origin to the local preview server. Paths, presets, run counts and
-budgets are identical in both jobs, because baseline entries are keyed by `preset::url`
-(pages) and `api::METHOD::url` (APIs): if the rewritten URL differed between the main capture
-and the PR audit, the baseline lookup would miss and regression gating would silently degrade
-to absolute budgets only. That is why both jobs pin the **same** localhost origin,
-`http://127.0.0.1:4173`.
+CI jobs leave the file untouched.
+
+`--base-url <origin>` swaps the origin only at fetch time; paths, query strings, presets, run
+counts and budgets are unchanged, and every result keeps the **canonical configured URL**.
+Because baseline entries are keyed by `preset::url` (pages) and `api::METHOD::url` (APIs), a
+baseline captured while serving `main` on `127.0.0.1:4173` matches a PR audit served from a
+different localhost port or a per-PR preview host. No generated config and no origin rewriting
+in the workflow.
+
+The other two flags own the local server lifecycle: `--start "<command>"` launches the
+production build in a shell, `--wait-for <url>` waits until it answers 2xx (up to 60 s), the
+audit runs, and the process tree is always stopped afterwards — including on failure or
+SIGINT. `--wait-for` can also be used alone when the server is started by an earlier workflow
+step.
+
+## Baseline workflow (push to `main`)
 
 ```yaml
 # .github/workflows/pulse-baseline.yml
@@ -56,7 +66,7 @@ permissions:
   contents: read
 
 env:
-  PULSE_VERSION: '0.3.0'
+  PULSE_VERSION: '0.4.0'
   PULSE_BASE_URL: http://127.0.0.1:4173
 
 jobs:
@@ -72,51 +82,8 @@ jobs:
           cache: npm
       - run: npm ci
 
-      # Build THIS branch (main) and serve its production build locally.
-      # Replace the preview command with your framework's equivalent
-      # (`vite preview`, `next start -p 4173`, a static server over dist/, …).
+      # Build THIS branch (main) into its production bundle.
       - run: npm run build
-      - name: Start the production preview
-        run: |
-          nohup npm run preview -- --host 127.0.0.1 --port 4173 >preview.log 2>&1 &
-          for attempt in $(seq 1 30); do
-            if curl -fsS "$PULSE_BASE_URL/" >/dev/null 2>&1; then exit 0; fi
-            sleep 2
-          done
-          cat preview.log
-          exit 1
-
-      # Rewrite every target origin in the committed config to the preview
-      # server, keeping paths. The committed .pulse.json is not modified.
-      - name: Point the config at the local preview
-        run: |
-          python3 - <<'PY'
-          import json, os
-          from urllib.parse import urlsplit
-
-          base = os.environ["PULSE_BASE_URL"].rstrip("/")
-
-          def rewrite(value):
-              if not isinstance(value, str) or "${" in value:
-                  return value
-              if value.startswith(("http://", "https://")):
-                  parts = urlsplit(value)
-                  query = ("?" + parts.query) if parts.query else ""
-                  return base + (parts.path or "/") + query
-              return value
-
-          def walk(node):
-              if isinstance(node, dict):
-                  return {k: (rewrite(v) if k == "url" else walk(v)) for k, v in node.items()}
-              if isinstance(node, list):
-                  return [rewrite(v) if isinstance(v, str) else walk(v) for v in node]
-              return node
-
-          with open(".pulse.json") as f:
-              config = walk(json.load(f))
-          with open(".pulse-ci.json", "w") as f:
-              json.dump(config, f, indent=2)
-          PY
 
       # Capture, do not gate: PRs already passed the gate before merging, so
       # this job records merged main with --fail-on none. An audit that cannot
@@ -125,7 +92,9 @@ jobs:
       - name: Record the baseline from the main build
         run: |
           npx "@mtlh/pulse-audit@$PULSE_VERSION" audit \
-            -c .pulse-ci.json \
+            --base-url "$PULSE_BASE_URL" \
+            --start "npm run preview -- --host 127.0.0.1 --port 4173" \
+            --wait-for "$PULSE_BASE_URL/" \
             --update-baseline \
             --fail-on none \
             --summary "$GITHUB_STEP_SUMMARY"
@@ -138,6 +107,10 @@ jobs:
           retention-days: 90
 ```
 
+Replace the `npm run preview -- --host 127.0.0.1 --port 4173` start command with your
+framework's equivalent (`next start -p 4173`, a static server over `dist/`, …). It must serve
+the **production** build, not a dev server.
+
 Two consequences to accept before adopting this:
 
 - **A direct push to `main` rebaselines silently.** The capture job records whatever merged,
@@ -147,7 +120,7 @@ Two consequences to accept before adopting this:
   the PR job fails loudly (below) rather than passing on absolute budgets alone. Run
   `pulse-baseline.yml` once via `workflow_dispatch` after adding it.
 
-## The PR job
+## PR workflow
 
 ```yaml
 # .github/workflows/pulse-pr.yml
@@ -163,7 +136,7 @@ permissions:
   actions: read
 
 env:
-  PULSE_VERSION: '0.3.0'
+  PULSE_VERSION: '0.4.0'
   PULSE_BASE_URL: http://127.0.0.1:4173
 
 jobs:
@@ -178,9 +151,9 @@ jobs:
           node-version: 22
           cache: npm
 
-      # Fail fast, before building, when main has no usable baseline. A PR
-      # run without one would degrade to absolute budgets only and could
-      # pass while regressing — silently is the one unacceptable outcome.
+      # Fail fast, before building, when main has no baseline artifact at all.
+      # --require-baseline later checks that the downloaded file has a
+      # comparable entry for every target in this PR's config.
       - name: Download main's baseline
         env:
           GH_TOKEN: ${{ github.token }}
@@ -194,69 +167,23 @@ jobs:
           fi
           gh run download "$run_id" --name pulse-baseline --dir .pulse
           test -s .pulse/baseline.json
-          python3 - <<'PY'
-          import json, sys
-          with open(".pulse/baseline.json") as f:
-              baseline = json.load(f)
-          sections = ("results", "apiResults", "probeResults", "actionResults")
-          if not any(baseline.get(s) for s in sections):
-              sys.exit("::error::Downloaded baseline has no entries; the config targets may have changed. Re-run the Pulse baseline workflow on main.")
-          PY
 
       - run: npm ci
 
-      # Build THIS branch — the PR head, not main, not production — and serve
-      # its production build on the same pinned origin the baseline used.
-      # Replace the preview command with your framework's equivalent.
+      # Build THIS branch — the PR head, not main, not production.
       - run: npm run build
-      - name: Start the production preview
-        run: |
-          nohup npm run preview -- --host 127.0.0.1 --port 4173 >preview.log 2>&1 &
-          for attempt in $(seq 1 30); do
-            if curl -fsS "$PULSE_BASE_URL/" >/dev/null 2>&1; then exit 0; fi
-            sleep 2
-          done
-          cat preview.log
-          exit 1
 
-      # Same origin rewrite as the baseline job. The identical snippet in
-      # both files is what makes the baseline keys line up.
-      - name: Point the config at the local preview
-        run: |
-          python3 - <<'PY'
-          import json, os
-          from urllib.parse import urlsplit
-
-          base = os.environ["PULSE_BASE_URL"].rstrip("/")
-
-          def rewrite(value):
-              if not isinstance(value, str) or "${" in value:
-                  return value
-              if value.startswith(("http://", "https://")):
-                  parts = urlsplit(value)
-                  query = ("?" + parts.query) if parts.query else ""
-                  return base + (parts.path or "/") + query
-              return value
-
-          def walk(node):
-              if isinstance(node, dict):
-                  return {k: (rewrite(v) if k == "url" else walk(v)) for k, v in node.items()}
-              if isinstance(node, list):
-                  return [rewrite(v) if isinstance(v, str) else walk(v) for v in node]
-              return node
-
-          with open(".pulse.json") as f:
-              config = walk(json.load(f))
-          with open(".pulse-ci.json", "w") as f:
-              json.dump(config, f, indent=2)
-          PY
-
-      # No --update-baseline: this run is compared against main's baseline
-      # and exits non-zero on a regression or new accessibility debt.
+      # No --update-baseline: this run is compared against main's baseline and
+      # exits non-zero on a regression or new accessibility debt.
+      # --require-baseline fails with exit 2 before Chrome starts if any target
+      # is missing from the baseline or incomparable (run count/preset changed).
       - name: Audit the PR build against main's baseline
         run: |
           npx "@mtlh/pulse-audit@$PULSE_VERSION" audit \
-            -c .pulse-ci.json \
+            --base-url "$PULSE_BASE_URL" \
+            --require-baseline \
+            --start "npm run preview -- --host 127.0.0.1 --port 4173" \
+            --wait-for "$PULSE_BASE_URL/" \
             --summary "$GITHUB_STEP_SUMMARY" \
             --github-output
 
@@ -281,9 +208,9 @@ Notes on the PR job:
 
 ## Electron and other non-web targets
 
-Probes and `command` actions need no origin rewrite — their baselines are keyed by name
-(`probe::<name>`, `action::<name>`), and their commands already support `${ENV}` expansion.
-The CI obligation is the same: build the exe from the branch in both jobs, identically.
+Pages, APIs and `ui` actions all honour `--base-url` (their results keep canonical URLs). Probes
+and `command` actions are keyed by name (`probe::<name>`, `action::<name>`) and build the
+branch's own executable in both jobs:
 
 ```yaml
 # In both workflows, before the audit step (after npm ci):
@@ -295,48 +222,57 @@ The CI obligation is the same: build the exe from the branch in both jobs, ident
     PULSE_ELECTRON_BINARY: ${{ github.workspace }}/release/.../YourApp.exe
 ```
 
-If the shell loads a web URL, set that load URL to the same pinned preview origin in both
-jobs (e.g. `YourApp_ELECTRON_URL=http://127.0.0.1:4173` in the probe's `env` block via a
-`${PULSE_BASE_URL}`-style variable your app reads, or a CI-generated config). Spawn-to-reveal
-timings are wall-clock, so capture and compare must also use the **same runner OS and class**:
-a Windows exe baseline can never gate a Linux run or vice versa.
+If the Electron shell loads a web URL, point it at the same server the audit measures. The
+workflow already exports `PULSE_BASE_URL`, and config env values expand `${PULSE_*}`:
+
+```json
+"env": { "YOURAPP_URL": "${PULSE_BASE_URL}" }
+```
+
+Spawn-to-reveal timings are wall-clock, so capture and compare must also use the **same runner
+OS and class**: a Windows exe baseline can never gate a Linux run or vice versa.
 
 ## Same-environment checklist
 
 Regression percentages are only meaningful when everything except the code is held constant.
 Both jobs must agree on:
 
-| Knob                                                 | Why                                                                                                                                |
-| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| Runner image/OS (`runs-on`)                          | CPU speed moves wall-clock and Lighthouse-simulated timings; probe/command timings especially                                      |
-| Pulse version (pinned `npx @mtlh/pulse-audit@x.y.z`) | A Lighthouse major change makes the baseline incomparable and it is ignored                                                        |
-| `runs`, `preset`, `warmup`, `concurrency`            | Baseline comparability requires equal preset, run count and Lighthouse major; concurrency shifts timings slightly (see budgets.md) |
-| Preview origin **and port**                          | Baseline keys contain the full audited URL                                                                                         |
-| Build command                                        | Dev-server audits measure unbundled code; always audit the production build                                                        |
-| Seed data / fixtures / demo auth                     | A dashboard against empty staging data is not the same page                                                                        |
+| Knob                                                 | Why                                                                                                                                                 |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Runner image/OS (`runs-on`)                          | CPU speed moves wall-clock and Lighthouse-simulated timings; probe/command timings especially                                                       |
+| Pulse version (pinned `npx @mtlh/pulse-audit@x.y.z`) | A Lighthouse major change makes the baseline incomparable and it is ignored                                                                         |
+| `runs`, `preset`, `warmup`, `concurrency`            | Baseline comparability requires equal preset, run count and Lighthouse major; concurrency shifts timings slightly (see budgets.md)                  |
+| `--base-url` origin/port                             | Only the fetch origin; canonical config URLs key the baseline, so the two jobs may serve different ports/hosts. `--require-baseline` catches drift. |
+| Build command                                        | Dev-server audits measure unbundled code; always audit the production build                                                                         |
+| Seed data / fixtures / demo auth                     | A dashboard against empty staging data is not the same page                                                                                         |
 
 Size, request-count and accessibility metrics are comparatively portable across environments;
 timings (LCP, TTFB, probe milestones, command durations) are not. That asymmetry is why the
 capture environment is part of the contract, not a detail. On GitHub-hosted runners use
 `"runs": 5` and 10–20% regression tolerances (see [budgets.md](budgets.md#ci-variance)).
 
-## Known limitation: per-run preview URLs
+## Preview deployments
 
-The origin-rewrite snippet works because both jobs audit the **same** `127.0.0.1:4173` URL.
-It does not work for ephemeral per-PR preview deployments (a unique hostname per run): the
-main capture and the PR audit would key their baselines under different URLs and never meet.
-Until Pulse gains origin-independent baseline keys (a `--base-url` mode is the planned fix),
-use the pinned localhost preview for the gate. A preview deployment is still useful as a
-human-review link; it just isn't the measured surface yet.
+Because `--base-url` keeps canonical config URLs as baseline keys, ephemeral surfaces work the
+same way. Serve the PR's preview deployment (or `vite preview` on any free port) and pass its
+origin:
+
+```yaml
+- run: npx "@mtlh/pulse-audit@$PULSE_VERSION" audit --base-url "$PREVIEW_URL" --require-baseline
+```
+
+The preview must serve the same paths as production (a PR adding `/dashboard` is only measured
+if `.pulse.json` already lists `/dashboard`). `--start`/`--wait-for` are optional when the
+preview is started by the platform or another workflow step.
 
 ## Production is a smoke check, not the gate
 
 After a deployment succeeds you may still audit the live site — as a smoke check that the
 right release went out and signed-in routes still resolve (`expect` guards the latter). Run
-the committed `.pulse.json` as-is, gate on absolute `max` budgets only, and label the job
-"smoke". Do not compare it against the CI baseline file: production latency (CDN, real data,
-real users) is a different environment, and conflating the two reintroduces every false
-positive the local-build gate exists to avoid.
+the committed `.pulse.json` as-is (no `--base-url`), gate on absolute `max` budgets only, and
+label the job "smoke". Do not compare it against the CI baseline file: production latency
+(CDN, real data, real users) is a different environment, and conflating the two reintroduces
+every false positive the local-build gate exists to avoid.
 
 ## Anti-patterns
 
@@ -344,16 +280,18 @@ positive the local-build gate exists to avoid.
 | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | PR job audits the production URL in `.pulse.json`               | Measures the previous release; branch regressions pass                                             |
 | PR job runs `--update-baseline`                                 | Compares against itself; always green; fork PRs can poison later comparisons                       |
+| PR job omits `--require-baseline`                               | A missing or incomparable artifact silently degrades the gate to absolute budgets only             |
 | Baseline committed from a developer laptop                      | Timing drift between the laptop and CI turns into false regressions (or false passes)              |
 | Baseline captured from deployed `main`, PR audited on localhost | Different origin, network path, cache headers and data — TTFB/LCP deltas are environment, not code |
 | Auto-committing a fresh baseline from the PR job                | Rebaselines over the regression instead of failing it; also creates commit churn and conflicts     |
 | Different `runs`/preset/Pulse version in the two jobs           | Baseline is silently incomparable; only absolute budgets remain                                    |
 | Auditing a dev server (`npm run dev`)                           | Measures unbundled, unminified code that users never download                                      |
+| Rewriting `.pulse.json` in CI                                   | Fights review, and is unnecessary: `--base-url` keeps the committed config canonical               |
 
 ## First-time adoption
 
-1. Commit `.pulse.json` and add both workflows above; adapt the build/preview (and packaging,
-   if any) steps. Pin the same Pulse version in both files.
+1. Commit `.pulse.json` and add both workflows above; adapt the build and `--start` preview
+   command (and packaging, if any). Pin the same Pulse version in both files.
 2. Run **Pulse baseline** manually (`workflow_dispatch`) so the first artifact exists.
 3. Open a throwaway PR that adds a large asset, and confirm the Pulse job fails naming the
    regression and uploads the report. Remove the asset, confirm green.
@@ -362,11 +300,13 @@ positive the local-build gate exists to avoid.
 
 ## Troubleshooting
 
-| Symptom                                                               | Fix                                                                                                                                                     |
-| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `No successful pulse-baseline run on main`                            | The capture workflow has never succeeded on `main`; run it manually, then re-run the PR job                                                             |
-| `Downloaded baseline has no entries`                                  | Target paths/presets changed after capture; re-run the baseline workflow on `main`                                                                      |
-| Baseline ignored warnings (run count/preset/Lighthouse) in the PR log | The two jobs disagree on `runs`, `preset` or Pulse version — align them                                                                                 |
-| Every PR regresses on timings only                                    | Capture and compare environments differ (runner class, concurrency, seeded data); align per the checklist above                                         |
-| Preview never becomes ready                                           | Read `preview.log` in the failed step; the preview command must serve the production build on `127.0.0.1:4173`                                          |
-| Signed-in route fails `intendedPage`                                  | The local preview isn't receiving the demo cookie/session (see [budgets.md](budgets.md#intended-page-guard-expect)); production auditing is not the fix |
+| Symptom                                                               | Fix                                                                                                                                                                                    |
+| --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `No successful pulse-baseline run on main`                            | The capture workflow has never succeeded on `main`; run it manually, then re-run the PR job                                                                                            |
+| `Missing or unusable baseline for --require-baseline`                 | The artifact lacks an entry for a target in this config, or its run count/preset/Lighthouse major differs. Re-run the baseline workflow on `main`; align the two jobs in the meantime. |
+| Baseline ignored warnings (run count/preset/Lighthouse) in the PR log | The two jobs disagree on `runs`, `preset` or Pulse version — align them (PR jobs should use `--require-baseline` so this fails instead of warning)                                     |
+| Every PR regresses on timings only                                    | Capture and compare environments differ (runner class, concurrency, seeded data); align per the checklist above                                                                        |
+| `start command exited with code …` or `Timed out … waiting for …`     | Pulse prints the captured stdout/stderr tail. Check the preview command serves the production build on the `--wait-for` URL, then re-run                                               |
+| `--start requires --wait-for <url>`                                   | Add the readiness URL your server answers 2xx on, e.g. `--wait-for http://127.0.0.1:4173/`                                                                                             |
+| `--base-url must be a bare origin`                                    | Pass only scheme + host + port (`http://127.0.0.1:4173`), not a page path; paths stay in `.pulse.json`                                                                                 |
+| Signed-in route fails `intendedPage`                                  | The local preview isn't receiving the demo cookie/session (see [budgets.md](budgets.md#intended-page-guard-expect)); production auditing is not the fix                                |
