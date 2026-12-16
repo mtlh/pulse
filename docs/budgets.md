@@ -298,6 +298,12 @@ per rule:
 
 ## CI variance
 
+For the workflows themselves — building the branch in the PR job, recording the baseline from
+merged `main`, and keeping both sides in the same environment — see [ci.md](ci.md). The short
+version: a baseline only compares when capture and audit run the same build kind, runner,
+preset, run count and Pulse version; timings from different environments are not a regression
+signal.
+
 Shared runners are noisier than a laptop. Every measured run is stored in
 `AuditResult.samples`, and the terminal, Markdown and HTML reports show a run-spread line
 when more than one sample exists.

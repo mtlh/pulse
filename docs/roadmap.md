@@ -165,8 +165,11 @@ failure land in the PR.
 5. **[ ] CI surfaces:** opt-in `--pr-comment` (hidden marker, update in place, GitHub REST via
    `fetch`, no Octokit dependency), `--sarif <path>` for accessibility, and GitHub
    `::error`/`::warning` annotations for failed checks.
-6. **[ ] Baseline helpers:** `pulse baseline pull/push` for artifact or branch storage, so the
-   PR job cannot silently run without `main`'s baseline.
+6. **[~] Baseline helpers:** the documented CI pattern stores `main`'s baseline as a workflow
+   artifact and fails the PR job loudly when none exists (see [ci.md](ci.md)). A
+   `pulse baseline pull/push` CLI for artifact or branch storage remains deferred; so does
+   origin-independent baselining (`--base-url`), which the docs flag as the blocker for
+   per-PR preview-deployment URLs.
 7. **[~] CLI ergonomics:** `--json`, `--quiet`, `--fail-on warn` and `pulse doctor` shipped in
    this tree. `--start "<cmd>"` + `--wait-for <url>` for local dev servers remains.
 8. **[~] Reporting:** the cross-URL summary table and third-party section shipped in this tree.
