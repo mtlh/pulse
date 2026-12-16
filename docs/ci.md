@@ -64,6 +64,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   PULSE_VERSION: '0.4.0'
@@ -85,8 +86,29 @@ jobs:
       # Build THIS branch (main) into its production bundle.
       - run: npm run build
 
+      # Download the previous main baseline so the report and step summary show
+      # the benchmark delta across merges before this run overwrites the
+      # artifact. The first run has no previous artifact and seeds one.
+      - name: Download previous main baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run_id=$(gh run list --workflow pulse-baseline.yml --branch main \
+            --status success --limit 1 \
+            --json databaseId --jq '.[0].databaseId')
+          if [ -n "$run_id" ] && [ "$run_id" != "null" ]; then
+            mkdir -p .pulse
+            if ! gh run download "$run_id" --name pulse-baseline --dir .pulse; then
+              rm -f .pulse/baseline.json
+              echo "::warning::Could not download the previous main baseline; recording a fresh capture."
+            fi
+          else
+            echo "No previous successful pulse-baseline run on main; seeding the first baseline."
+          fi
+
       # Capture, do not gate: PRs already passed the gate before merging, so
-      # this job records merged main with --fail-on none. An audit that cannot
+      # this job records merged main with --fail-on none. The report still
+      # shows deltas against the previous main baseline. An audit that cannot
       # run at all still fails the job (exit 2) and no partial baseline is
       # written, so the previous artifact stays in place.
       - name: Record the baseline from the main build
@@ -265,14 +287,30 @@ The preview must serve the same paths as production (a PR adding `/dashboard` is
 if `.pulse.json` already lists `/dashboard`). `--start`/`--wait-for` are optional when the
 preview is started by the platform or another workflow step.
 
-## Production is a smoke check, not the gate
+## Production is not part of the main flow
 
-After a deployment succeeds you may still audit the live site — as a smoke check that the
-right release went out and signed-in routes still resolve (`expect` guards the latter). Run
-the committed `.pulse.json` as-is (no `--base-url`), gate on absolute `max` budgets only, and
-label the job "smoke". Do not compare it against the CI baseline file: production latency
-(CDN, real data, real users) is a different environment, and conflating the two reintroduces
-every false positive the local-build gate exists to avoid.
+The pull-request gate and the main baseline both audit the local production build in the same
+environment. They are the comparison that matters; auditing deployed production on `main` adds
+a deployment wait, a second baseline and a different latency environment, so keep it out of
+the main workflow by default.
+
+If you still want a release check for production-only failures (environment variables, CDN,
+middleware, migrations), make it a separate **post-deploy** workflow with its own production
+baseline and no merge-blocking job:
+
+- Trigger it from the successful production deployment event for the merged commit
+  (`deployment_status` with `state == 'success'` and the production environment), or poll the
+  GitHub Deployments API for that commit when deployment events are unavailable. Never let a
+  push workflow race the deployment and audit the previous release.
+- Audit the committed `.pulse.json` as-is (no `--base-url`) against a **production baseline**
+  recorded from the same environment — not the local-build CI baseline. The first run seeds the
+  baseline; later runs compare and advance it only after a passing check.
+- A post-merge check cannot block a merge that already happened. Report it as a release check:
+  the failing job alerts, or opens/updates an issue, and the response is a rollback or a
+  follow-up fix.
+
+For a one-off check, run the committed `.pulse.json` manually without `--base-url` and gate
+absolute budgets only.
 
 ## Anti-patterns
 
@@ -287,6 +325,7 @@ every false positive the local-build gate exists to avoid.
 | Different `runs`/preset/Pulse version in the two jobs           | Baseline is silently incomparable; only absolute budgets remain                                    |
 | Auditing a dev server (`npm run dev`)                           | Measures unbundled, unminified code that users never download                                      |
 | Rewriting `.pulse.json` in CI                                   | Fights review, and is unnecessary: `--base-url` keeps the committed config canonical               |
+| Production audit racing a push workflow against the deployment  | Can audit the previous release; use a deployment event or wait for that commit's deployment first  |
 
 ## First-time adoption
 

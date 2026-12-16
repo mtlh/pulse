@@ -8,7 +8,7 @@
 ## Production URLs are smoke-check configs, not PR gates
 
 Both files name deployed production URLs, because that is what you audit locally when adopting
-Pulse and what a post-deploy smoke check audits (see [../ci.md](../ci.md#production-is-a-smoke-check-not-the-gate)).
+Pulse and what an optional post-deploy release check would audit (see [../ci.md](../ci.md#production-is-not-part-of-the-main-flow)).
 
 Do **not** wire either file into a pull-request job as-is. A PR gate must audit the branch's
 own build: build the branch, start the production preview, and run `pulse audit` with
