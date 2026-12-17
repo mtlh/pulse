@@ -1,0 +1,17 @@
+[package]
+name = "pulse-trace-cli"
+version.workspace = true
+edition.workspace = true
+description = "pt — CLI for pulse-trace: register projects, mint/revoke ingest keys, run retention"
+
+[[bin]]
+name = "pt"
+path = "src/main.rs"
+
+[dependencies]
+pulse-trace-core = { path = "../core", features = ["gen"] }
+clap = { version = "4", features = ["derive", "env"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+ureq = { version = "2", features = ["json"] }
+anyhow = "1"

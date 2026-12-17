@@ -1,0 +1,25 @@
+name: pulse-trace retention
+
+# Runs the pt CLI's retention command against the deployed Worker once a day.
+# Repository configuration:
+#   Variable PULSE_TRACE_URL          e.g. https://pulse-trace.<sub>.workers.dev
+#   Secret   PULSE_TRACE_ADMIN_TOKEN  same value as the Worker's admin token
+
+on:
+  schedule:
+    - cron: '15 3 * * *'
+  workflow_dispatch:
+
+jobs:
+  retention:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run retention
+        env:
+          PULSE_TRACE_URL: ${{ vars.PULSE_TRACE_URL }}
+          PULSE_TRACE_ADMIN_TOKEN: ${{ secrets.PULSE_TRACE_ADMIN_TOKEN }}
+        run: |
+          set -euo pipefail
+          cargo run --release -p pulse-trace-cli -- retention run --days 14 --max-traces 20000

@@ -1,0 +1,16 @@
+[package]
+name = "pulse-trace-worker"
+version.workspace = true
+edition.workspace = true
+description = "Cloudflare Worker (Rust/WASM) OTLP/HTTP JSON trace sink backed by per-project Turso databases"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pulse-trace-core = { path = "../core" }
+worker = "0.9"
+serde = { workspace = true }
+serde_json = { workspace = true }
+console_error_panic_hook = "0.1"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

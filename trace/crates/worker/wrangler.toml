@@ -1,0 +1,21 @@
+name = "pulse-trace"
+main = "build/worker/shim.mjs"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+# `worker-build` compiles the Rust crate to WASM and writes build/worker/shim.mjs.
+[build]
+command = "worker-build --release"
+
+# Registry: projects, ingest key hashes and per-project Turso URLs/tokens.
+# Create with: npx wrangler kv namespace create REGISTRY
+# then paste the id below.
+[[kv_namespaces]]
+binding = "REGISTRY"
+id = "ea88251379514dc7b472aa3438aca355"
+
+# Secrets (set with `npx wrangler secret put <NAME>`):
+#   PULSE_TRACE_ADMIN_TOKEN              bearer token for /admin/v1/*
+# Optional vars:
+#   PULSE_TRACE_RATE_LIMIT_PER_MINUTE    default 120 (per isolate)
+#   PULSE_TRACE_MAX_TRACES_PER_PROJECT   default 20000 (retention cap)

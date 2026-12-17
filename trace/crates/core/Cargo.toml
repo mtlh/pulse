@@ -1,0 +1,22 @@
+[package]
+name = "pulse-trace-core"
+version.workspace = true
+edition.workspace = true
+description = "Pure OTLP parsing, redaction, trace normalisation and Turso statement building for pulse-trace"
+
+[features]
+default = []
+# Enables random key generation (native / CLI only; not used in the wasm Worker).
+gen = ["dep:rand", "dep:base64"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+regex = "1"
+rand = { version = "0.8", optional = true }
+base64 = { version = "0.22", optional = true }
+
+[dev-dependencies]
+rusqlite = { version = "0.44", features = ["bundled"] }
