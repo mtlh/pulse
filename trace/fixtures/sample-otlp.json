@@ -1,0 +1,929 @@
+{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "olantis"
+            }
+          },
+          {
+            "key": "service.version",
+            "value": {
+              "stringValue": "1.4.2"
+            }
+          },
+          {
+            "key": "deployment.environment",
+            "value": {
+              "stringValue": "production"
+            }
+          },
+          {
+            "key": "telemetry.sdk.name",
+            "value": {
+              "stringValue": "opentelemetry"
+            }
+          },
+          {
+            "key": "telemetry.sdk.language",
+            "value": {
+              "stringValue": "nodejs"
+            }
+          },
+          {
+            "key": "host.name",
+            "value": {
+              "stringValue": "fixture-host"
+            }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": {
+            "name": "@opentelemetry/instrumentation-http",
+            "version": "0.60.0"
+          },
+          "spans": [
+            {
+              "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+              "spanId": "a100000000000001",
+              "name": "GET /api/items",
+              "kind": 2,
+              "startTimeUnixNano": "1797539400000000000",
+              "endTimeUnixNano": "1797539400218400000",
+              "attributes": [
+                {
+                  "key": "http.request.method",
+                  "value": {
+                    "stringValue": "GET"
+                  }
+                },
+                {
+                  "key": "http.route",
+                  "value": {
+                    "stringValue": "/api/items"
+                  }
+                },
+                {
+                  "key": "http.response.status_code",
+                  "value": {
+                    "intValue": "200"
+                  }
+                },
+                {
+                  "key": "url.full",
+                  "value": {
+                    "stringValue": "https://olantis.example/api/items?token=supersecret&page=2"
+                  }
+                },
+                {
+                  "key": "http.request.header.authorization",
+                  "value": {
+                    "stringValue": "Bearer sk_live_do_not_store_me"
+                  }
+                },
+                {
+                  "key": "http.request.header.cookie",
+                  "value": {
+                    "stringValue": "session=abc123secret"
+                  }
+                },
+                {
+                  "key": "http.request.body",
+                  "value": {
+                    "stringValue": "{\"email\":\"buyer@example.com\"}"
+                  }
+                },
+                {
+                  "key": "user_agent.original",
+                  "value": {
+                    "stringValue": "Mozilla/5.0 (compatible; pulse-trace-fixture/1.0)"
+                  }
+                },
+                {
+                  "key": "server.address",
+                  "value": {
+                    "stringValue": "olantis.example"
+                  }
+                },
+                {
+                  "key": "client.address",
+                  "value": {
+                    "stringValue": "203.0.113.24"
+                  }
+                },
+                {
+                  "key": "app.request.id",
+                  "value": {
+                    "stringValue": "req_01J9Z4FIXTURE0001"
+                  }
+                }
+              ],
+              "status": {
+                "code": 0
+              }
+            },
+            {
+              "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+              "spanId": "a100000000000002",
+              "name": "auth.session",
+              "kind": 1,
+              "startTimeUnixNano": "1797539400001000000",
+              "endTimeUnixNano": "1797539400007200000",
+              "attributes": [
+                {
+                  "key": "user.id",
+                  "value": {
+                    "stringValue": "usr_8241"
+                  }
+                },
+                {
+                  "key": "auth.strategy",
+                  "value": {
+                    "stringValue": "cookie"
+                  }
+                },
+                {
+                  "key": "session.id",
+                  "value": {
+                    "stringValue": "sess_should_be_dropped"
+                  }
+                }
+              ],
+              "status": {
+                "code": 0
+              },
+              "parentSpanId": "a100000000000001"
+            },
+            {
+              "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+              "spanId": "a100000000000003",
+              "name": "cache.get items:featured",
+              "kind": 3,
+              "startTimeUnixNano": "1797539400007500000",
+              "endTimeUnixNano": "1797539400010600000",
+              "attributes": [
+                {
+                  "key": "cache.key",
+                  "value": {
+                    "stringValue": "items:featured"
+                  }
+                },
+                {
+                  "key": "cache.hit",
+                  "value": {
+                    "boolValue": true
+                  }
+                },
+                {
+                  "key": "cache.system",
+                  "value": {
+                    "stringValue": "redis"
+                  }
+                }
+              ],
+              "status": {
+                "code": 0
+              },
+              "parentSpanId": "a100000000000001"
+            },
+            {
+              "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+              "spanId": "a100000000000004",
+              "name": "db.query items",
+              "kind": 3,
+              "startTimeUnixNano": "1797539400010800000",
+              "endTimeUnixNano": "1797539400129400000",
+              "attributes": [
+                {
+                  "key": "db.system",
+                  "value": {
+                    "stringValue": "postgresql"
+                  }
+                },
+                {
+                  "key": "db.operation.name",
+                  "value": {
+                    "stringValue": "SELECT"
+                  }
+                },
+                {
+                  "key": "db.namespace",
+                  "value": {
+                    "stringValue": "olantis"
+                  }
+                },
+                {
+                  "key": "db.query.text",
+                  "value": {
+                    "stringValue": "SELECT * FROM items WHERE featured = true AND owner_email = 'secret@example.com'"
+                  }
+                },
+                {
+                  "key": "db.query.parameter.owner_email",
+                  "value": {
+                    "stringValue": "secret@example.com"
+                  }
+                },
+                {
+                  "key": "db.response.returned_rows",
+                  "value": {
+                    "intValue": "24"
+                  }
+                },
+                {
+                  "key": "server.address",
+                  "value": {
+                    "stringValue": "db.internal"
+                  }
+                },
+                {
+                  "key": "server.port",
+                  "value": {
+                    "intValue": "5432"
+                  }
+                }
+              ],
+              "status": {
+                "code": 0
+              },
+              "parentSpanId": "a100000000000001"
+            },
+            {
+              "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+              "spanId": "a100000000000005",
+              "name": "db.query item_images",
+              "kind": 3,
+              "startTimeUnixNano": "1797539400129800000",
+              "endTimeUnixNano": "1797539400152100000",
+              "attributes": [
+                {
+                  "key": "db.system",
+                  "value": {
+                    "stringValue": "postgresql"
+                  }
+                },
+                {
+                  "key": "db.operation.name",
+                  "value": {
+                    "stringValue": "SELECT"
+                  }
+                },
+                {
+                  "key": "db.statement",
+                  "value": {
+                    "stringValue": "SELECT * FROM item_images WHERE item_id IN (1,2,3) AND api_secret = 'xyz'"
+                  }
+                },
+                {
+                  "key": "db.response.returned_rows",
+                  "value": {
+                    "intValue": "61"
+                  }
+                }
+              ],
+              "status": {
+                "code": 0
+              },
+              "parentSpanId": "a100000000000001"
+            },
+            {
+              "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+              "spanId": "a100000000000006",
+              "name": "upstream.fetch pricing",
+              "kind": 3,
+              "startTimeUnixNano": "1797539400152500000",
+              "endTimeUnixNano": "1797539400193700000",
+              "attributes": [
+                {
+                  "key": "http.request.method",
+                  "value": {
+                    "stringValue": "GET"
+                  }
+                },
+                {
+                  "key": "url.full",
+                  "value": {
+                    "stringValue": "https://pricing.internal/v2/quote?api_key=abc123&currency=EUR"
+                  }
+                },
+                {
+                  "key": "server.address",
+                  "value": {
+                    "stringValue": "pricing.internal"
+                  }
+                },
+                {
+                  "key": "server.port",
+                  "value": {
+                    "intValue": "443"
+                  }
+                },
+                {
+                  "key": "http.response.status_code",
+                  "value": {
+                    "intValue": "200"
+                  }
+                }
+              ],
+              "status": {
+                "code": 0
+              },
+              "parentSpanId": "a100000000000001"
+            },
+            {
+              "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+              "spanId": "a100000000000007",
+              "name": "dns.lookup",
+              "kind": 1,
+              "startTimeUnixNano": "1797539400152600000",
+              "endTimeUnixNano": "1797539400154700000",
+              "attributes": [
+                {
+                  "key": "dns.question.name",
+                  "value": {
+                    "stringValue": "pricing.internal"
+                  }
+                }
+              ],
+              "status": {
+                "code": 0
+              },
+              "parentSpanId": "a100000000000006"
+            },
+            {
+              "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+              "spanId": "a100000000000008",
+              "name": "net.connect",
+              "kind": 1,
+              "startTimeUnixNano": "1797539400154800000",
+              "endTimeUnixNano": "1797539400161200000",
+              "attributes": [
+                {
+                  "key": "net.peer.name",
+                  "value": {
+                    "stringValue": "pricing.internal"
+                  }
+                },
+                {
+                  "key": "net.peer.port",
+                  "value": {
+                    "intValue": "443"
+                  }
+                }
+              ],
+              "status": {
+                "code": 0
+              },
+              "parentSpanId": "a100000000000006"
+            },
+            {
+              "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+              "spanId": "a100000000000009",
+              "name": "serialize.json",
+              "kind": 1,
+              "startTimeUnixNano": "1797539400194000000",
+              "endTimeUnixNano": "1797539400198000000",
+              "attributes": [
+                {
+                  "key": "app.response.bytes",
+                  "value": {
+                    "intValue": "18432"
+                  }
+                },
+                {
+                  "key": "app.response.body",
+                  "value": {
+                    "stringValue": "{\"items\":[...18300 more bytes...]}"
+                  }
+                }
+              ],
+              "status": {
+                "code": 0
+              },
+              "parentSpanId": "a100000000000001"
+            },
+            {
+              "traceId": "5c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f",
+              "spanId": "b200000000000001",
+              "name": "POST /api/orders",
+              "kind": 2,
+              "startTimeUnixNano": "1797539401000000000",
+              "endTimeUnixNano": "1797539401142000000",
+              "attributes": [
+                {
+                  "key": "http.request.method",
+                  "value": {
+                    "stringValue": "POST"
+                  }
+                },
+                {
+                  "key": "http.route",
+                  "value": {
+                    "stringValue": "/api/orders"
+                  }
+                },
+                {
+                  "key": "http.response.status_code",
+                  "value": {
+                    "intValue": "500"
+                  }
+                },
+                {
+                  "key": "http.request.header.authorization",
+                  "value": {
+                    "stringValue": "Bearer sk_live_do_not_store_me"
+                  }
+                },
+                {
+                  "key": "client.address",
+                  "value": {
+                    "stringValue": "203.0.113.9"
+                  }
+                }
+              ],
+              "status": {
+                "code": 2,
+                "message": "payment provider timeout"
+              }
+            },
+            {
+              "traceId": "5c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f",
+              "spanId": "b200000000000002",
+              "name": "auth.session",
+              "kind": 1,
+              "startTimeUnixNano": "1797539401000800000",
+              "endTimeUnixNano": "1797539401005900000",
+              "attributes": [
+                {
+                  "key": "user.id",
+                  "value": {
+                    "stringValue": "usr_8241"
+                  }
+                }
+              ],
+              "status": {
+                "code": 0
+              },
+              "parentSpanId": "b200000000000001"
+            },
+            {
+              "traceId": "5c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f",
+              "spanId": "b200000000000003",
+              "name": "validate.cart",
+              "kind": 1,
+              "startTimeUnixNano": "1797539401006200000",
+              "endTimeUnixNano": "1797539401009400000",
+              "attributes": [
+                {
+                  "key": "cart.items",
+                  "value": {
+                    "intValue": "3"
+                  }
+                },
+                {
+                  "key": "cart.currency",
+                  "value": {
+                    "stringValue": "EUR"
+                  }
+                }
+              ],
+              "status": {
+                "code": 0
+              },
+              "parentSpanId": "b200000000000001"
+            },
+            {
+              "traceId": "5c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f",
+              "spanId": "b200000000000004",
+              "name": "db.insert orders",
+              "kind": 3,
+              "startTimeUnixNano": "1797539401009700000",
+              "endTimeUnixNano": "1797539401041100000",
+              "attributes": [
+                {
+                  "key": "db.system",
+                  "value": {
+                    "stringValue": "postgresql"
+                  }
+                },
+                {
+                  "key": "db.operation.name",
+                  "value": {
+                    "stringValue": "INSERT"
+                  }
+                },
+                {
+                  "key": "db.statement",
+                  "value": {
+                    "stringValue": "INSERT INTO orders (id, email) VALUES ($1, 'buyer@example.com')"
+                  }
+                },
+                {
+                  "key": "db.response.returned_rows",
+                  "value": {
+                    "intValue": "1"
+                  }
+                }
+              ],
+              "status": {
+                "code": 0
+              },
+              "parentSpanId": "b200000000000001"
+            },
+            {
+              "traceId": "5c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f",
+              "spanId": "b200000000000005",
+              "name": "upstream.charge",
+              "kind": 3,
+              "startTimeUnixNano": "1797539401041500000",
+              "endTimeUnixNano": "1797539401137800000",
+              "attributes": [
+                {
+                  "key": "http.request.method",
+                  "value": {
+                    "stringValue": "POST"
+                  }
+                },
+                {
+                  "key": "url.full",
+                  "value": {
+                    "stringValue": "https://payments.example/v1/charges"
+                  }
+                },
+                {
+                  "key": "server.address",
+                  "value": {
+                    "stringValue": "payments.example"
+                  }
+                },
+                {
+                  "key": "http.response.status_code",
+                  "value": {
+                    "intValue": "504"
+                  }
+                },
+                {
+                  "key": "error.type",
+                  "value": {
+                    "stringValue": "timeout"
+                  }
+                }
+              ],
+              "status": {
+                "code": 2,
+                "message": "upstream 504 gateway timeout"
+              },
+              "parentSpanId": "b200000000000001"
+            },
+            {
+              "traceId": "5c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f",
+              "spanId": "b200000000000006",
+              "name": "retry.backoff",
+              "kind": 1,
+              "startTimeUnixNano": "1797539401041600000",
+              "endTimeUnixNano": "1797539401071600000",
+              "attributes": [
+                {
+                  "key": "retry.attempt",
+                  "value": {
+                    "intValue": "1"
+                  }
+                },
+                {
+                  "key": "retry.delay_ms",
+                  "value": {
+                    "intValue": "250"
+                  }
+                }
+              ],
+              "status": {
+                "code": 0
+              },
+              "parentSpanId": "b200000000000005"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "orders-worker"
+            }
+          },
+          {
+            "key": "service.version",
+            "value": {
+              "stringValue": "1.4.2"
+            }
+          },
+          {
+            "key": "deployment.environment",
+            "value": {
+              "stringValue": "production"
+            }
+          },
+          {
+            "key": "telemetry.sdk.name",
+            "value": {
+              "stringValue": "opentelemetry"
+            }
+          },
+          {
+            "key": "telemetry.sdk.language",
+            "value": {
+              "stringValue": "nodejs"
+            }
+          },
+          {
+            "key": "host.name",
+            "value": {
+              "stringValue": "fixture-host"
+            }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": {
+            "name": "orders-worker",
+            "version": "1.4.2"
+          },
+          "spans": [
+            {
+              "traceId": "5c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f",
+              "spanId": "b200000000000007",
+              "name": "orders.process",
+              "kind": 5,
+              "startTimeUnixNano": "1797539401018000000",
+              "endTimeUnixNano": "1797539401080000000",
+              "attributes": [
+                {
+                  "key": "messaging.system",
+                  "value": {
+                    "stringValue": "sqs"
+                  }
+                },
+                {
+                  "key": "messaging.destination.name",
+                  "value": {
+                    "stringValue": "orders"
+                  }
+                },
+                {
+                  "key": "messaging.operation.type",
+                  "value": {
+                    "stringValue": "process"
+                  }
+                }
+              ],
+              "status": {
+                "code": 0
+              },
+              "parentSpanId": "b200000000000001"
+            },
+            {
+              "traceId": "5c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f",
+              "spanId": "b200000000000008",
+              "name": "db.update order",
+              "kind": 3,
+              "startTimeUnixNano": "1797539401024000000",
+              "endTimeUnixNano": "1797539401042400000",
+              "attributes": [
+                {
+                  "key": "db.system",
+                  "value": {
+                    "stringValue": "postgresql"
+                  }
+                },
+                {
+                  "key": "db.operation.name",
+                  "value": {
+                    "stringValue": "UPDATE"
+                  }
+                },
+                {
+                  "key": "db.response.returned_rows",
+                  "value": {
+                    "intValue": "1"
+                  }
+                }
+              ],
+              "status": {
+                "code": 0
+              },
+              "parentSpanId": "b200000000000007"
+            },
+            {
+              "traceId": "5c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f",
+              "spanId": "b200000000000009",
+              "name": "mail.send receipt",
+              "kind": 3,
+              "startTimeUnixNano": "1797539401043000000",
+              "endTimeUnixNano": "1797539401064500000",
+              "attributes": [
+                {
+                  "key": "mail.template",
+                  "value": {
+                    "stringValue": "order-confirmation"
+                  }
+                },
+                {
+                  "key": "mail.provider",
+                  "value": {
+                    "stringValue": "smtp-relay"
+                  }
+                }
+              ],
+              "status": {
+                "code": 0
+              },
+              "parentSpanId": "b200000000000007"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "portfolio-v2"
+            }
+          },
+          {
+            "key": "service.version",
+            "value": {
+              "stringValue": "2.3.0"
+            }
+          },
+          {
+            "key": "deployment.environment",
+            "value": {
+              "stringValue": "preview"
+            }
+          },
+          {
+            "key": "telemetry.sdk.name",
+            "value": {
+              "stringValue": "opentelemetry"
+            }
+          },
+          {
+            "key": "telemetry.sdk.language",
+            "value": {
+              "stringValue": "nodejs"
+            }
+          },
+          {
+            "key": "host.name",
+            "value": {
+              "stringValue": "fixture-host"
+            }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": {
+            "name": "@opentelemetry/instrumentation-http",
+            "version": "0.60.0"
+          },
+          "spans": [
+            {
+              "traceId": "6d2e3f4a5b6c7d8e9f0a1b2c3d4e5f60",
+              "spanId": "c300000000000001",
+              "name": "GET /api/projects",
+              "kind": 2,
+              "startTimeUnixNano": "1797539402000000000",
+              "endTimeUnixNano": "1797539402048500000",
+              "attributes": [
+                {
+                  "key": "http.request.method",
+                  "value": {
+                    "stringValue": "GET"
+                  }
+                },
+                {
+                  "key": "http.route",
+                  "value": {
+                    "stringValue": "/api/projects"
+                  }
+                },
+                {
+                  "key": "http.response.status_code",
+                  "value": {
+                    "intValue": "200"
+                  }
+                },
+                {
+                  "key": "url.full",
+                  "value": {
+                    "stringValue": "https://portfolio.example/api/projects?draft=1&token=should_not_leak"
+                  }
+                },
+                {
+                  "key": "client.address",
+                  "value": {
+                    "stringValue": "198.51.100.7"
+                  }
+                }
+              ],
+              "status": {
+                "code": 0
+              }
+            },
+            {
+              "traceId": "6d2e3f4a5b6c7d8e9f0a1b2c3d4e5f60",
+              "spanId": "c300000000000002",
+              "name": "db.query projects",
+              "kind": 3,
+              "startTimeUnixNano": "1797539402001200000",
+              "endTimeUnixNano": "1797539402029000000",
+              "attributes": [
+                {
+                  "key": "db.system",
+                  "value": {
+                    "stringValue": "postgresql"
+                  }
+                },
+                {
+                  "key": "db.operation.name",
+                  "value": {
+                    "stringValue": "SELECT"
+                  }
+                },
+                {
+                  "key": "db.response.returned_rows",
+                  "value": {
+                    "intValue": "12"
+                  }
+                }
+              ],
+              "status": {
+                "code": 0
+              },
+              "parentSpanId": "c300000000000001"
+            },
+            {
+              "traceId": "6d2e3f4a5b6c7d8e9f0a1b2c3d4e5f60",
+              "spanId": "c300000000000003",
+              "name": "serialize.json",
+              "kind": 1,
+              "startTimeUnixNano": "1797539402030400000",
+              "endTimeUnixNano": "1797539402035600000",
+              "attributes": [
+                {
+                  "key": "app.response.bytes",
+                  "value": {
+                    "intValue": "9120"
+                  }
+                }
+              ],
+              "status": {
+                "code": 0
+              },
+              "parentSpanId": "c300000000000001"
+            },
+            {
+              "traceId": "6d2e3f4a5b6c7d8e9f0a1b2c3d4e5f60",
+              "spanId": "c300000000000004",
+              "name": "cache.get projects",
+              "kind": 3,
+              "startTimeUnixNano": "1797539402037400000",
+              "endTimeUnixNano": "1797539402038800000",
+              "attributes": [
+                {
+                  "key": "cache.key",
+                  "value": {
+                    "stringValue": "projects:public"
+                  }
+                },
+                {
+                  "key": "cache.hit",
+                  "value": {
+                    "boolValue": false
+                  }
+                }
+              ],
+              "status": {
+                "code": 0
+              },
+              "parentSpanId": "c300000000000001"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
