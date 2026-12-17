@@ -1,25 +1,22 @@
-# dependencies
-/node_modules
-/.pnp
-.pnp.*
+# Rust build output
+/target
+**/*.rs.bk
 
-# next.js
-/.next/
-/out/
-next-env.d.ts
-
-# local libSQL database
-/.data/
-
-# env files
+# worker-build / wrangler output
+build/
+.wrangler/
+.dev.vars
 .env
-.env*.local
+.env.local
 
-# testing / coverage
-/coverage
+# local databases / fixtures scratch
+*.db
+*.db-shm
+*.db-wal
+.data/
 
-# misc
+# editors / OS
+.idea/
+.vscode/
 .DS_Store
-*.pem
-npm-debug.log*
-*.tsbuildinfo
+Thumbs.db
