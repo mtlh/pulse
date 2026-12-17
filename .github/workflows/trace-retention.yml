@@ -1,0 +1,35 @@
+name: pulse-trace retention
+
+# Optional alternative to Vercel Cron (vercel.json). Runs the retention endpoint
+# once a day so old traces and over-cap traces are pruned even on hosts without
+# cron support.
+#
+# Repository configuration:
+#   Secret   PULSE_TRACE_ADMIN_TOKEN  (same value as the server's PULSE_TRACE_ADMIN_TOKEN)
+#   Variable PULSE_TRACE_URL          (e.g. https://trace.example.com, no trailing slash)
+#
+# You can also trigger it manually from the Actions tab (workflow_dispatch).
+
+on:
+  schedule:
+    - cron: '15 3 * * *'
+  workflow_dispatch:
+
+jobs:
+  retention:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run retention
+        env:
+          PULSE_TRACE_URL: ${{ vars.PULSE_TRACE_URL }}
+          PULSE_TRACE_ADMIN_TOKEN: ${{ secrets.PULSE_TRACE_ADMIN_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PULSE_TRACE_URL}" ] || [ -z "${PULSE_TRACE_ADMIN_TOKEN}" ]; then
+            echo "PULSE_TRACE_URL (repository variable) and PULSE_TRACE_ADMIN_TOKEN (secret) are required." >&2
+            exit 1
+          fi
+          curl --fail-with-body --silent --show-error \
+            -X POST "${PULSE_TRACE_URL%/}/api/admin/retention" \
+            -H "Authorization: Bearer ${PULSE_TRACE_ADMIN_TOKEN}"
+          echo

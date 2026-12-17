@@ -4,7 +4,7 @@ You are picking up `pulse-audit`, a CLI package that gates performance, accessib
 weight in CI. This document is the brief: what exists, what is decided, what is left, and how
 to verify it.
 
-- **Repository:** `github.com/mtlh/pulse-audit`
+- **Repository:** `github.com/mtlh/pulse` (this project is the top-level `audit/` directory)
 - **Owner:** Matthew Harvey (`github.com/mtlh`)
 - **Status:** v0.4.0 adds CI build-compare flags (`--base-url`, `--require-baseline`, `--start`/`--wait-for`) on top of v0.3.0's consumer-defined actions; trustworthy-gate, WSL, the dependency refresh and the performance pass are merged; npx-first, no composite action
 - **Git:** `main` pushed; release workflow publishes `v0.4.0` on merge

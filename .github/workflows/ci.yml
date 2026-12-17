@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    working-directory: audit
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -21,6 +25,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
+          cache-dependency-path: audit/package-lock.json
       - run: npm ci
       - run: npm run format:check
       - run: npm run lint
@@ -37,6 +42,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
+          cache-dependency-path: audit/package-lock.json
       - run: npm ci
       # Fixture audits, baseline flow, new axe debt and a packed install.
       - run: npm run test:e2e
@@ -55,6 +61,27 @@ jobs:
         with:
           node-version: 22
           cache: npm
+          cache-dependency-path: audit/package-lock.json
       - run: npm ci
       - run: npm run build
       - run: node dist/cli.js audit -c .pulse-self.json --summary "$GITHUB_STEP_SUMMARY"
+
+  trace:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: trace
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: trace/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
