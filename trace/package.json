@@ -1,0 +1,39 @@
+{
+  "name": "pulse-trace",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Personal OTLP trace sink + hotspot-first viewer on Turso/libSQL",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "migrate": "tsx scripts/migrate.ts",
+    "seed": "tsx scripts/seed-project.ts",
+    "revoke-key": "tsx scripts/revoke-key.ts",
+    "retention": "tsx scripts/retention.ts",
+    "post-fixture": "tsx scripts/post-fixture.ts"
+  },
+  "dependencies": {
+    "@libsql/client": "^0.18.0",
+    "next": "16.5.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "eslint": "^9.39.5",
+    "eslint-config-next": "16.5.3",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}

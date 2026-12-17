@@ -5,13 +5,14 @@
   "type": "module",
   "license": "MIT",
   "author": "Matthew Harvey",
-  "homepage": "https://github.com/mtlh/pulse-audit#readme",
+  "homepage": "https://github.com/mtlh/pulse/tree/main/audit#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/mtlh/pulse-audit.git"
+    "url": "git+https://github.com/mtlh/pulse.git",
+    "directory": "audit"
   },
   "bugs": {
-    "url": "https://github.com/mtlh/pulse-audit/issues"
+    "url": "https://github.com/mtlh/pulse/issues"
   },
   "keywords": [
     "performance",

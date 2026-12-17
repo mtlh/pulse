@@ -1,7 +1,7 @@
 # Security policy
 
 Report suspected vulnerabilities privately through
-[GitHub security advisories](https://github.com/mtlh/pulse-audit/security/advisories/new).
+[GitHub security advisories](https://github.com/mtlh/pulse/security/advisories/new).
 Please do not open a public issue.
 
 Include:
