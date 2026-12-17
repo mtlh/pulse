@@ -8,7 +8,7 @@ the current release.
 ## Reporting a vulnerability
 
 Open a private advisory at
-[github.com/mtlh/pulse-audit/security/advisories/new](https://github.com/mtlh/pulse-audit/security/advisories/new).
+[github.com/mtlh/pulse/security/advisories/new](https://github.com/mtlh/pulse/security/advisories/new).
 Please do not open a public issue for a suspected vulnerability.
 
 Include the Pulse version (`pulse --version`), Node and OS versions, the smallest config or
