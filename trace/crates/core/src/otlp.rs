@@ -415,12 +415,13 @@ fn pick_root_index(spans: &[ParsedSpan]) -> usize {
 
 fn build_trace(trace_id: String, mut spans: Vec<ParsedSpan>) -> ParsedTrace {
     // Self time = span duration minus the summed duration of its direct children, clamped at >= 0.
+    let span_ids: HashSet<&str> = spans.iter().map(|s| s.span_id.as_str()).collect();
     let mut child_sum: HashMap<String, f64> = HashMap::new();
     for child in &spans {
         let Some(parent_id) = child.parent_span_id.as_deref() else {
             continue;
         };
-        if parent_id == child.span_id || !spans.iter().any(|s| s.span_id == parent_id) {
+        if parent_id == child.span_id || !span_ids.contains(parent_id) {
             continue;
         }
         *child_sum.entry(parent_id.to_string()).or_insert(0.0) += child.duration_ms;
@@ -738,13 +739,25 @@ pub fn parse_default(body: &[u8]) -> Result<OtlpParseResult, ParseBytesError> {
     parse_otlp_bytes(body, MAX_SPANS_PER_REQUEST)
 }
 
+/// Borrowed view of `TraceBlob` for the common untruncated path, avoiding a
+/// deep clone of every span before serialisation.
+#[derive(Serialize)]
+struct TraceBlobRef<'a> {
+    version: u8,
+    spans: &'a [ParsedSpan],
+    #[serde(skip_serializing_if = "is_false")]
+    truncated: bool,
+    #[serde(skip_serializing_if = "is_zero")]
+    omitted_spans: usize,
+}
+
 /// Serialise a trace's spans into the stored blob, trimming the least useful
 /// spans if the blob would exceed `max_bytes` (keeps the slowest spans by
 /// duration so hotspots survive).
 pub fn build_trace_blob(trace: &ParsedTrace, max_bytes: usize) -> (String, bool) {
-    let full = TraceBlob {
+    let full = TraceBlobRef {
         version: 1,
-        spans: trace.spans.clone(),
+        spans: &trace.spans,
         truncated: false,
         omitted_spans: 0,
     };
