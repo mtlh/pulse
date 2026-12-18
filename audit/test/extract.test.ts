@@ -1,7 +1,37 @@
 import { describe, expect, it } from 'vitest';
 import { extractResult } from '../src/extract.js';
 
-function lhr(): Record<string, any> {
+interface TestDetails {
+  [key: string]: unknown;
+  items?: unknown[];
+  debugData?: unknown;
+}
+
+interface TestAudit {
+  [key: string]: unknown;
+  id?: string;
+  title?: string;
+  score?: number;
+  scoreDisplayMode?: string;
+  numericValue?: number;
+  details?: TestDetails;
+}
+
+interface TestLhr {
+  [key: string]: unknown;
+  lighthouseVersion: string;
+  environment: Record<string, unknown>;
+  audits: Record<string, TestAudit | undefined>;
+  categories: Record<string, unknown>;
+}
+
+function auditDetails(lhr: TestLhr, id: string): TestDetails {
+  const details = lhr.audits[id]?.details;
+  if (!details) throw new Error(`missing fixture details for ${id}`);
+  return details;
+}
+
+function lhr(): TestLhr {
   return {
     lighthouseVersion: '13.6.0',
     environment: { hostUserAgent: 'Mozilla/5.0 Chrome/126.0.0.0' },
@@ -246,7 +276,7 @@ describe('extractResult', () => {
 
   it('caps console error details at the top 10 unique entries', () => {
     const raw = lhr();
-    raw.audits['errors-in-console'].details.items = Array.from({ length: 12 }, (_, index) => ({
+    auditDetails(raw, 'errors-in-console').items = Array.from({ length: 12 }, (_, index) => ({
       description: `Error ${index}`,
       sourceLocation: {
         type: 'source-location',
@@ -321,7 +351,7 @@ describe('extractResult', () => {
 
   it('counts error responses and aborted requests, but not redirects', () => {
     const raw = lhr();
-    raw.audits['network-requests'].details.items = [
+    auditDetails(raw, 'network-requests').items = [
       { url: 'https://example.com/', resourceType: 'Document', statusCode: 200, finished: true },
       { url: 'https://example.com/old', resourceType: 'Document', statusCode: 301, finished: true },
       {
@@ -355,7 +385,7 @@ describe('extractResult', () => {
 
   it('degrades a non-numeric transferSize to 0 instead of poisoning byte totals with NaN', () => {
     const raw = lhr();
-    raw.audits['network-requests'].details.items = [
+    auditDetails(raw, 'network-requests').items = [
       { url: 'https://example.com/a.js', resourceType: 'Script', transferSize: 'lots', finished: true },
       { url: 'https://example.com/b.js', resourceType: 'Script', transferSize: 100, finished: true },
     ];
@@ -368,7 +398,7 @@ describe('extractResult', () => {
 
   it('keeps the first 10 failed requests in the detail list', () => {
     const raw = lhr();
-    raw.audits['network-requests'].details.items = Array.from({ length: 12 }, (_, index) => ({
+    auditDetails(raw, 'network-requests').items = Array.from({ length: 12 }, (_, index) => ({
       url: `https://example.com/missing-${index}.js`,
       resourceType: 'Script',
       statusCode: 404,
@@ -419,7 +449,7 @@ describe('extractResult', () => {
 
   it('defaults a violation impact to serious when no node reports one', () => {
     const raw = lhr();
-    raw.audits['color-contrast'].details.items = [{ node: { selector: 'p.low' } }];
+    auditDetails(raw, 'color-contrast').items = [{ node: { selector: 'p.low' } }];
 
     const result = extractResult(raw, 'https://example.com/', 'mobile', 3);
     const contrast = result.violations.find((violation) => violation.id === 'color-contrast');
@@ -471,7 +501,7 @@ describe('extractResult', () => {
 
   it('keeps only the five longest tasks in the detail list', () => {
     const raw = lhr();
-    raw.audits['long-tasks'].details.debugData = {
+    auditDetails(raw, 'long-tasks').debugData = {
       urls: ['https://example.com/app.js'],
       tasks: Array.from({ length: 7 }, (_, index) => ({
         urlIndex: 0,
@@ -488,8 +518,8 @@ describe('extractResult', () => {
 
   it('falls back to details.items and filters sub-50ms or malformed tasks', () => {
     const raw = lhr();
-    delete raw.audits['long-tasks'].details.debugData;
-    raw.audits['long-tasks'].details.items = [
+    delete auditDetails(raw, 'long-tasks').debugData;
+    auditDetails(raw, 'long-tasks').items = [
       { url: 'https://example.com/late.js', startTime: 200, duration: 180 },
       { url: 'https://example.com/short.js', startTime: 400, duration: 49 },
       { url: 'https://example.com/string.js', startTime: 600, duration: '900' },
@@ -517,7 +547,7 @@ describe('extractResult', () => {
 
   it('falls back to origin comparison when thirdParty is absent', () => {
     const raw = lhr();
-    raw.audits['network-requests'].details.items = [
+    auditDetails(raw, 'network-requests').items = [
       { url: 'https://example.com/local.js', resourceType: 'Script', transferSize: 10 },
       { url: 'https://cdn.other.net/remote.js', resourceType: 'Script', transferSize: 20 },
     ];
@@ -560,7 +590,7 @@ describe('extractResult', () => {
 
   it('keeps only the ten most expensive third-party entities in the detail list', () => {
     const raw = lhr();
-    raw.audits['third-parties-insight'].details.items = Array.from({ length: 12 }, (_, index) => ({
+    auditDetails(raw, 'third-parties-insight').items = Array.from({ length: 12 }, (_, index) => ({
       entity: `vendor-${index}`,
       mainThreadTime: index + 1,
       transferSize: 100,

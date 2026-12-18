@@ -23,6 +23,47 @@ const check = (metric: string, label = metric): Check => ({
   reason: 'within budget',
 });
 
+function probeSpreadInput(label?: string): never {
+  return {
+    name: 'p',
+    result: {
+      name: 'p',
+      runs: 3,
+      capturedAt: '',
+      metrics: {
+        windowVisible: 0,
+        viewLoading: 0,
+        domReady: 0,
+        revealed: 150,
+        loadComplete: 0,
+        loadingToReveal: 0,
+      },
+      samples: [{ revealed: 100 }, {}, { revealed: 200 }],
+      presentMetrics: ['revealed'],
+    },
+    checks: [check('revealed', label)],
+  } as never;
+}
+
+function apiSpreadInput(checks: Check[]): never {
+  return {
+    url: 'https://example.com/',
+    method: 'GET',
+    result: {
+      url: 'https://example.com/',
+      method: 'GET',
+      runs: 2,
+      capturedAt: '',
+      metrics: { ttfb: 15, duration: 20, bytes: 0, status: 200 },
+      samples: [
+        { ttfb: 10, duration: 20, bytes: 0, status: 200 },
+        { ttfb: 20, duration: 20, bytes: 0, status: 200 },
+      ],
+    },
+    checks,
+  } as never;
+}
+
 describe('spread rows', () => {
   it('page spreads come from the audit samples and skip flat metrics', () => {
     const rows = spreadRows({
@@ -99,86 +140,16 @@ describe('spread rows', () => {
   });
 
   it('probe spreads ignore runs where the metric was absent (no fake zeros)', () => {
-    const rows = probeSpreadRows({
-      name: 'p',
-      result: {
-        name: 'p',
-        runs: 3,
-        capturedAt: '',
-        metrics: {
-          windowVisible: 0,
-          viewLoading: 0,
-          domReady: 0,
-          revealed: 150,
-          loadComplete: 0,
-          loadingToReveal: 0,
-        },
-        samples: [{ revealed: 100 }, {}, { revealed: 200 }],
-        presentMetrics: ['revealed'],
-      },
-      checks: [check('revealed')],
-    } as never);
+    const rows = probeSpreadRows(probeSpreadInput());
     expect(rows).toHaveLength(1);
     expect(rows[0].stat).toMatchObject({ min: 100, max: 200 });
-    expect(
-      probeSpreadParts({
-        name: 'p',
-        result: {
-          name: 'p',
-          runs: 3,
-          capturedAt: '',
-          metrics: {
-            windowVisible: 0,
-            viewLoading: 0,
-            domReady: 0,
-            revealed: 150,
-            loadComplete: 0,
-            loadingToReveal: 0,
-          },
-          samples: [{ revealed: 100 }, {}, { revealed: 200 }],
-          presentMetrics: ['revealed'],
-        },
-        checks: [check('revealed', 'Revealed')],
-      } as never),
-    ).toEqual(['Revealed 100–200ms']);
+    expect(probeSpreadParts(probeSpreadInput('Revealed'))).toEqual(['Revealed 100–200ms']);
   });
 
   it('api and action spreads use their registry/bag keys only', () => {
-    const apiRows = apiSpreadRows({
-      url: 'https://example.com/',
-      method: 'GET',
-      result: {
-        url: 'https://example.com/',
-        method: 'GET',
-        runs: 2,
-        capturedAt: '',
-        metrics: { ttfb: 15, duration: 20, bytes: 0, status: 200 },
-        samples: [
-          { ttfb: 10, duration: 20, bytes: 0, status: 200 },
-          { ttfb: 20, duration: 20, bytes: 0, status: 200 },
-        ],
-      },
-      checks: [check('ttfb'), check('status')],
-    } as never);
+    const apiRows = apiSpreadRows(apiSpreadInput([check('ttfb'), check('status')]));
     expect(apiRows.map((row) => row.check.metric)).toEqual(['ttfb']);
-    expect(
-      apiSpreadParts({
-        url: 'https://example.com/',
-        method: 'GET',
-        result: {
-          url: 'https://example.com/',
-          method: 'GET',
-          runs: 2,
-          capturedAt: '',
-          metrics: { ttfb: 15, duration: 20, bytes: 0, status: 200 },
-          samples: [
-            { ttfb: 10, duration: 20, bytes: 0, status: 200 },
-            { ttfb: 20, duration: 20, bytes: 0, status: 200 },
-          ],
-        },
-        checks: [check('ttfb', 'TTFB')],
-      } as never),
-    ).toEqual(['TTFB 10–20ms']);
+    expect(apiSpreadParts(apiSpreadInput([check('ttfb', 'TTFB')]))).toEqual(['TTFB 10–20ms']);
 
     const actionRows = actionSpreadRows({
       name: 'a',

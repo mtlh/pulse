@@ -21,6 +21,7 @@ import { errorMessage } from './util/errors.js';
 import { AUDIT_METRIC_KEYS } from './metrics.js';
 import { assertPositiveRuns } from './util/guards.js';
 import { median, medianRepresentative } from './util/median.js';
+import { bodyText } from './util/page-text.js';
 import { withRetries } from './util/retry.js';
 
 const MOBILE_SCREEN = { width: 412, height: 823, deviceScaleFactor: 1.75, mobile: true };
@@ -321,6 +322,26 @@ export function pickMedianRun(results: AuditResult[]): AuditResult {
   };
 }
 
+async function withPage<T>(
+  chromePort: number,
+  extraHeaders: Record<string, string> | undefined,
+  run: (page: PuppeteerPage) => Promise<T>,
+): Promise<T> {
+  const puppeteer = await loadPuppeteer();
+  const browser = await puppeteer.connect({ browserURL: `http://127.0.0.1:${chromePort}` });
+  try {
+    const page = await browser.newPage();
+    try {
+      if (extraHeaders) await page.setExtraHTTPHeaders?.(extraHeaders);
+      return await run(page);
+    } finally {
+      await page.close();
+    }
+  } finally {
+    browser.disconnect();
+  }
+}
+
 /**
  * Warms DNS, TLS, the server cache and the JS compiler without paying for a
  * full Lighthouse trace and axe pass. Best effort: if the preload fails, the
@@ -336,19 +357,9 @@ async function warmUpNavigation(
   extraHeaders?: Record<string, string>,
 ): Promise<void> {
   try {
-    const puppeteer = await loadPuppeteer();
-    const browser = await puppeteer.connect({ browserURL: `http://127.0.0.1:${chromePort}` });
-    try {
-      const page = await browser.newPage();
-      try {
-        if (extraHeaders) await page.setExtraHTTPHeaders?.(extraHeaders);
-        await page.goto(url, { waitUntil: 'load', timeout: WARMUP_TIMEOUT_MS });
-      } finally {
-        await page.close();
-      }
-    } finally {
-      browser.disconnect();
-    }
+    await withPage(chromePort, extraHeaders, async (page) => {
+      await page.goto(url, { waitUntil: 'load', timeout: WARMUP_TIMEOUT_MS });
+    });
   } catch {
     // A failed preload is not an audit failure; the measured runs follow.
   }
@@ -372,26 +383,11 @@ async function probeIntendedPage(
   chromePort: number,
   extraHeaders: Record<string, string> | undefined,
 ): Promise<IntendedPageProbe> {
-  const puppeteer = await loadPuppeteer();
-  const browser = await puppeteer.connect({ browserURL: `http://127.0.0.1:${chromePort}` });
-  try {
-    const page = await browser.newPage();
-    try {
-      if (extraHeaders) await page.setExtraHTTPHeaders?.(extraHeaders);
-      await page.goto(url, { waitUntil: 'load', timeout: WARMUP_TIMEOUT_MS });
-      const text = await page.evaluate(() => {
-        const globals = globalThis as unknown as {
-          document?: { body?: { innerText?: string } | null };
-        };
-        return (globals.document?.body?.innerText ?? '').slice(0, 20_000);
-      });
-      return { title: await page.title(), text };
-    } finally {
-      await page.close();
-    }
-  } finally {
-    browser.disconnect();
-  }
+  return withPage(chromePort, extraHeaders, async (page) => {
+    await page.goto(url, { waitUntil: 'load', timeout: WARMUP_TIMEOUT_MS });
+    const text = await page.evaluate(bodyText);
+    return { title: await page.title(), text };
+  });
 }
 
 async function measureOnce(

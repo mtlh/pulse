@@ -18,26 +18,36 @@ function finite(value: string): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-/** Parse a duration into milliseconds. Accepts `2500`, `"2500ms"`, `"2.5s"`. */
-export function parseDuration(value: unknown): unknown {
-  if (typeof value === 'number') return value;
-  if (typeof value !== 'string') return value;
+interface ParsedUnit {
+  amount: number;
+  unit: string | undefined;
+}
 
-  const match = DURATION.exec(value.trim());
-  if (!match) return value;
+function parseUnit(value: unknown, pattern: RegExp): ParsedUnit | null {
+  if (typeof value !== 'string') return null;
+
+  const match = pattern.exec(value.trim());
+  if (!match) return null;
 
   const amount = finite(match[1]);
-  if (amount === null) return value;
+  if (amount === null) return null;
 
-  const unit = match[2] as string | undefined;
-  switch (unit?.toLowerCase()) {
+  return { amount, unit: match[2] };
+}
+
+/** Parse a duration into milliseconds. Accepts `2500`, `"2500ms"`, `"2.5s"`. */
+export function parseDuration(value: unknown): unknown {
+  const parsed = parseUnit(value, DURATION);
+  if (!parsed) return value;
+
+  switch (parsed.unit?.toLowerCase()) {
     case 's':
-      return amount * 1000;
+      return parsed.amount * 1000;
     case 'm':
-      return amount * 60_000;
+      return parsed.amount * 60_000;
     case undefined:
     default:
-      return amount;
+      return parsed.amount;
   }
 }
 
@@ -55,43 +65,22 @@ const BYTE_MULTIPLIERS: Record<string, number> = {
 
 /** Parse a byte size. Accepts `250000`, `"250kb"`, `"1.5mb"` (1024 multiplier). */
 export function parseBytes(value: unknown): unknown {
-  if (typeof value === 'number') return value;
-  if (typeof value !== 'string') return value;
+  const parsed = parseUnit(value, BYTES);
+  if (!parsed) return value;
 
-  const match = BYTES.exec(value.trim());
-  if (!match) return value;
-
-  const amount = finite(match[1]);
-  if (amount === null) return value;
-
-  const unit = match[2] as string | undefined;
-  const key = (unit ?? 'b').toLowerCase();
+  const key = (parsed.unit ?? 'b').toLowerCase();
   const multiplier = Object.hasOwn(BYTE_MULTIPLIERS, key) ? BYTE_MULTIPLIERS[key] : undefined;
-  return multiplier === undefined ? value : amount * multiplier;
+  return multiplier === undefined ? value : parsed.amount * multiplier;
 }
 
 /** Parse a percentage. Accepts `10` and `"10%"`. */
 export function parsePercent(value: unknown): unknown {
-  if (typeof value === 'number') return value;
-  if (typeof value !== 'string') return value;
-
-  const match = PERCENT.exec(value.trim());
-  if (!match) return value;
-
-  const amount = finite(match[1]);
-  return amount ?? value;
+  return parseUnit(value, PERCENT)?.amount ?? value;
 }
 
 /** Parse a CLS-style score. Accepts numbers and numeric strings. */
 export function parseScore(value: unknown): unknown {
-  if (typeof value === 'number') return value;
-  if (typeof value !== 'string') return value;
-
-  const match = PLAIN_NUMBER.exec(value.trim());
-  if (!match) return value;
-
-  const amount = finite(match[1]);
-  return amount ?? value;
+  return parseUnit(value, PLAIN_NUMBER)?.amount ?? value;
 }
 
 /** Parse a request/node count. Accepts numbers and numeric strings. */

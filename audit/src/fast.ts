@@ -20,6 +20,7 @@ import { resolveAuthHeaders } from './auth.js';
 import { lighthouseMajor } from './baseline.js';
 import { LIGHTHOUSE_VERSION } from './lighthouse-version.js';
 import { isA11yImpact } from './util/a11y.js';
+import { bodyText } from './util/page-text.js';
 import { sameOrigin, sumRequestBytes } from './util/requests.js';
 
 export interface FastMeasurement {
@@ -510,12 +511,7 @@ export async function measureFast(options: FastPrecheckOptions): Promise<FastPre
       let contentMatched: boolean | undefined;
       let documentTitle: string | undefined;
       if (options.expectTextIncludes !== undefined) {
-        const text = await page.evaluate(() => {
-          const globals = globalThis as unknown as {
-            document?: { body?: { innerText?: string } | null };
-          };
-          return (globals.document?.body?.innerText ?? '').slice(0, 20_000);
-        });
+        const text = await page.evaluate(bodyText);
         contentMatched = text.includes(options.expectTextIncludes);
         documentTitle = await page.title();
       }

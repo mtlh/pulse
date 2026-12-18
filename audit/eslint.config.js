@@ -67,6 +67,7 @@ export default tseslint.config(
         { prefer: 'type-imports', fixStyle: 'separate-type-imports' },
       ],
       '@typescript-eslint/no-import-type-side-effects': 'error',
+      '@typescript-eslint/no-explicit-any': 'error',
       '@typescript-eslint/switch-exhaustiveness-check': 'error',
       '@typescript-eslint/return-await': ['error', 'in-try-catch'],
       '@typescript-eslint/prefer-promise-reject-errors': 'error',
@@ -99,7 +100,6 @@ export default tseslint.config(
       '@typescript-eslint/no-unsafe-call': 'off',
       '@typescript-eslint/no-unsafe-return': 'off',
       // Deeply nested Lighthouse/axe fixtures are built as partial JSON on purpose.
-      '@typescript-eslint/no-explicit-any': 'off',
       // `${VAR}` appears literally in auth and config fixtures.
       'no-template-curly-in-string': 'off',
       // Async stubs and deferred resolvers are normal in test doubles.

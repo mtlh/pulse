@@ -56,13 +56,8 @@ function replaceOnce(source, from, to, file, label) {
   return `${source.slice(0, index)}${to}${source.slice(index + from.length)}`;
 }
 
-/** Replace a `static name() { ... }` method body, matching nested braces. */
-function replaceMethod(source, name, body, file) {
-  const signature = `static ${name}() {`;
-  const start = source.indexOf(signature);
-  if (start === -1) fail(file, signature);
-
-  let index = start + signature.length;
+function closingBraceIndex(source, start, file, label) {
+  let index = start;
   let depth = 1;
   while (index < source.length && depth > 0) {
     const char = source[index];
@@ -70,28 +65,29 @@ function replaceMethod(source, name, body, file) {
     else if (char === '}') depth -= 1;
     index += 1;
   }
-  if (depth !== 0) fail(file, `the end of ${name}()`);
+  if (depth !== 0) fail(file, label);
+  return index;
+}
 
-  return `${source.slice(0, start)}static ${name}() {\n    return ${JSON.stringify(body)};\n  }${source.slice(index)}`;
+function replaceFunctionBody(source, signature, file, label, replacement) {
+  const start = source.indexOf(signature);
+  if (start === -1) fail(file, signature);
+  const index = closingBraceIndex(source, start + signature.length, file, label);
+  return `${source.slice(0, start)}${replacement}${source.slice(index)}`;
+}
+
+/** Replace a `static name() { ... }` method body, matching nested braces. */
+function replaceMethod(source, name, body, file) {
+  const signature = `static ${name}() {`;
+  const replacement = `static ${name}() {\n    return ${JSON.stringify(body)};\n  }`;
+  return replaceFunctionBody(source, signature, file, `the end of ${name}()`, replacement);
 }
 
 /** Replace a `function name() { ... }` body, matching nested braces. */
 function replaceFunction(source, name, body, file) {
   const signature = `function ${name}() {`;
-  const start = source.indexOf(signature);
-  if (start === -1) fail(file, signature);
-
-  let index = start + signature.length;
-  let depth = 1;
-  while (index < source.length && depth > 0) {
-    const char = source[index];
-    if (char === '{') depth += 1;
-    else if (char === '}') depth -= 1;
-    index += 1;
-  }
-  if (depth !== 0) fail(file, `the end of ${name}()`);
-
-  return `${source.slice(0, start)}function ${name}() {\n  ${body}\n}${source.slice(index)}`;
+  const replacement = `function ${name}() {\n  ${body}\n}`;
+  return replaceFunctionBody(source, signature, file, `the end of ${name}()`, replacement);
 }
 
 export function lighthouseBundlePlugin() {
