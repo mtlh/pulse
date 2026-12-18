@@ -6,6 +6,7 @@
 
 mod client;
 mod fixture;
+mod insights;
 mod setup;
 mod turso;
 
@@ -71,6 +72,11 @@ enum Commands {
     Fixture {
         #[command(subcommand)]
         command: FixtureCmd,
+    },
+    /// List, inspect and summarise stored traces.
+    Traces {
+        #[command(subcommand)]
+        command: insights::TracesCmd,
     },
     /// Check the Worker health endpoint.
     Health,
@@ -363,6 +369,10 @@ fn run() -> Result<()> {
                 Ok(())
             }
         },
+        Commands::Traces { command } => {
+            let admin = admin_client(&cli)?;
+            insights::run_traces(&admin, command.clone())
+        }
         Commands::Health => {
             let base = cli
                 .url

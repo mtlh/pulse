@@ -262,6 +262,150 @@ pub fn build_pipeline_for_stmts(stmts: &[Stmt]) -> Value {
     build_pipeline_batch(stmts)
 }
 
+/// Build a read-only pipeline request for one query statement that wants rows.
+pub fn build_pipeline_query(stmt: &Stmt) -> Value {
+    let args: Vec<Value> = stmt.args.iter().map(Arg::to_hrana).collect();
+    json!({
+        "requests": [
+            {"type": "execute", "stmt": {
+                "sql": stmt.sql,
+                "args": args,
+                "want_rows": true
+            }},
+            {"type": "close"}
+        ]
+    })
+}
+
+/// Rows returned by a Turso HTTP query, with Hrana typed values decoded into
+/// plain JSON values (integers/floats as numbers, text as strings, null as null).
+#[derive(Debug, Clone, PartialEq)]
+pub struct QueryResult {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<Value>>,
+}
+
+fn decode_hrana_value(value: &Value) -> Value {
+    let value_type = value
+        .get("type")
+        .and_then(|t| t.as_str())
+        .unwrap_or_default();
+    match value_type {
+        "null" => Value::Null,
+        "integer" => {
+            if let Some(text) = value.get("value").and_then(|v| v.as_str()) {
+                if let Ok(i) = text.parse::<i64>() {
+                    return Value::Number(i.into());
+                }
+                if let Ok(f) = text.parse::<f64>() {
+                    if let Some(n) = serde_json::Number::from_f64(f) {
+                        return Value::Number(n);
+                    }
+                }
+            }
+            match value.get("value") {
+                Some(Value::Number(n)) => Value::Number(n.clone()),
+                _ => Value::Null,
+            }
+        }
+        "float" => match value.get("value") {
+            Some(Value::Number(n)) => Value::Number(n.clone()),
+            Some(Value::String(s)) => s
+                .parse::<f64>()
+                .ok()
+                .and_then(serde_json::Number::from_f64)
+                .map(Value::Number)
+                .unwrap_or(Value::Null),
+            _ => Value::Null,
+        },
+        "text" => Value::String(
+            value
+                .get("value")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string(),
+        ),
+        "blob" => Value::String(
+            value
+                .get("base64")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string(),
+        ),
+        _ => Value::Null,
+    }
+}
+
+/// Parse a Turso `/v2/pipeline` response for a single `execute` query request.
+pub fn parse_pipeline_query_response(body: &Value) -> Result<QueryResult, String> {
+    let results = body
+        .get("results")
+        .and_then(|r| r.as_array())
+        .ok_or_else(|| {
+            format!(
+                "Unexpected Turso response: {}",
+                body.to_string().chars().take(200).collect::<String>()
+            )
+        })?;
+
+    for item in results {
+        let kind = item.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        if kind == "error" {
+            return Err(
+                error_message_from(item).unwrap_or_else(|| "Turso pipeline error".to_string())
+            );
+        }
+        let response = item.get("response").unwrap_or(item);
+        let response_type = response.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        match response_type {
+            "close" => continue,
+            "error" => {
+                return Err(error_message_from(response)
+                    .unwrap_or_else(|| "Turso pipeline error".to_string()));
+            }
+            "execute" => {
+                let result = response.get("result").ok_or_else(|| {
+                    "Unexpected Turso response: query returned no result.".to_string()
+                })?;
+                let columns = result
+                    .get("cols")
+                    .and_then(|c| c.as_array())
+                    .map(|cols| {
+                        cols.iter()
+                            .map(|c| {
+                                c.get("name")
+                                    .and_then(|n| n.as_str())
+                                    .unwrap_or_default()
+                                    .to_string()
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let rows = result
+                    .get("rows")
+                    .and_then(|r| r.as_array())
+                    .map(|rows| {
+                        rows.iter()
+                            .map(|row| {
+                                row.as_array()
+                                    .map(|cells| cells.iter().map(decode_hrana_value).collect())
+                                    .unwrap_or_default()
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                return Ok(QueryResult { columns, rows });
+            }
+            _ => {
+                if let Some(msg) = error_message_from(response) {
+                    return Err(msg);
+                }
+            }
+        }
+    }
+    Err("Unexpected Turso response: missing query result.".to_string())
+}
+
 fn error_message_from(value: &Value) -> Option<String> {
     let err = value.get("error")?;
     let msg = err
@@ -491,6 +635,58 @@ mod tests {
         assert_eq!(parse_pipeline_batch_response(&execute, 1).unwrap(), vec![7]);
 
         assert!(parse_pipeline_batch_response(&json!({}), 1).is_err());
+    }
+
+    #[test]
+    fn builds_query_pipeline_and_decodes_typed_rows() {
+        let stmt = Stmt::new(
+            "SELECT id, dur, note FROM traces WHERE id = ? LIMIT ?",
+            vec![Arg::Text("abc".into()), Arg::Int(2)],
+        );
+        let body = build_pipeline_query(&stmt);
+        assert_eq!(body["requests"][0]["type"], "execute");
+        assert_eq!(body["requests"][0]["stmt"]["want_rows"], true);
+        assert_eq!(
+            body["requests"][0]["stmt"]["args"],
+            json!([
+                {"type": "text", "value": "abc"},
+                {"type": "integer", "value": "2"}
+            ])
+        );
+        assert_eq!(body["requests"][1]["type"], "close");
+
+        let response = json!({
+            "results": [
+                {"type": "ok", "response": {"type": "execute", "result": {
+                    "cols": [{"name": "id"}, {"name": "dur"}, {"name": "note"}, {"name": "missing"}],
+                    "rows": [[
+                        {"type": "text", "value": "t1"},
+                        {"type": "float", "value": 12.5},
+                        {"type": "null"},
+                        {"type": "integer", "value": "42"}
+                    ]],
+                    "affected_row_count": 0,
+                    "last_insert_rowid": null
+                }}},
+                {"type": "ok", "response": {"type": "close"}}
+            ]
+        });
+        let parsed = parse_pipeline_query_response(&response).unwrap();
+        assert_eq!(parsed.columns, vec!["id", "dur", "note", "missing"]);
+        assert_eq!(
+            parsed.rows,
+            vec![vec![json!("t1"), json!(12.5), Value::Null, json!(42)]]
+        );
+
+        let err = json!({
+            "results": [{"type": "ok", "response": {"type": "error", "error": {"message": "no such table: traces"}}}]
+        });
+        assert_eq!(
+            parse_pipeline_query_response(&err).unwrap_err(),
+            "no such table: traces"
+        );
+        assert!(parse_pipeline_query_response(&json!({})).is_err());
+        assert!(parse_pipeline_query_response(&json!({"results": []})).is_err());
     }
 
     #[test]

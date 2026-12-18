@@ -10,6 +10,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Read;
 
+use pulse_trace_core::analysis::{
+    build_trace_get_query, build_trace_list_query, parse_trace_rows, TraceFilters,
+    DEFAULT_QUERY_LIMIT, MAX_QUERY_LIMIT,
+};
 use pulse_trace_core::key::{hash_bytes_hex, hash_ingest_key, normalize_slug};
 use pulse_trace_core::limits::{DEFAULT_RETENTION_DAYS, MAX_BODY_BYTES};
 use pulse_trace_core::otlp::{parse_default, ParseBytesError};
@@ -17,6 +21,7 @@ use pulse_trace_core::store::{
     build_ingest_statements_default, build_retention_statements, build_schema_statements,
     retention_cutoff_day,
 };
+use serde::Deserialize;
 use serde_json::{json, Value};
 use worker::kv::KvStore;
 use worker::*;
@@ -415,10 +420,156 @@ async fn admin(req: &mut Request, env: &Env, method: &str, path: &str) -> Result
                 "POST" => admin_revoke_key(&kv, slug, prefix).await,
                 _ => method_not_allowed("POST"),
             },
+            [slug, "traces"] => match method {
+                "GET" => admin_list_traces(req, &kv, slug).await,
+                _ => method_not_allowed("GET"),
+            },
+            [slug, "traces", trace_id] => match method {
+                "GET" => admin_get_trace(&kv, slug, trace_id).await,
+                _ => method_not_allowed("GET"),
+            },
             _ => json_error(404, "Not found."),
         };
     }
     json_error(404, "Not found.")
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct TraceListQuery {
+    limit: Option<String>,
+    include_spans: Option<String>,
+    route: Option<String>,
+    environment: Option<String>,
+    errors: Option<String>,
+    since_ms: Option<String>,
+    min_duration_ms: Option<String>,
+}
+
+fn query_bool(raw: Option<&str>) -> bool {
+    raw.map(|s| {
+        matches!(
+            s.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+    .unwrap_or(false)
+}
+
+fn parse_list_filters(query: &TraceListQuery) -> std::result::Result<TraceFilters, String> {
+    let limit = match query.limit.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => raw
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| format!("Invalid limit \"{raw}\" (expected an integer)."))?,
+        _ => DEFAULT_QUERY_LIMIT,
+    };
+    let since_ms = match query.since_ms.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => {
+            Some(raw.trim().parse::<i64>().map_err(|_| {
+                format!("Invalid since_ms \"{raw}\" (expected epoch milliseconds).")
+            })?)
+        }
+        _ => None,
+    };
+    let min_duration_ms = match query.min_duration_ms.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => Some(
+            raw.trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|f| f.is_finite())
+                .ok_or_else(|| format!("Invalid min_duration_ms \"{raw}\"."))?,
+        ),
+        _ => None,
+    };
+    Ok(TraceFilters {
+        route: query.route.clone(),
+        environment: query.environment.clone(),
+        errors_only: query_bool(query.errors.as_deref()),
+        since_ms,
+        min_duration_ms,
+        limit: limit.min(MAX_QUERY_LIMIT),
+    })
+}
+
+async fn admin_list_traces(req: &mut Request, kv: &KvStore, slug: &str) -> Result<Response> {
+    let query: TraceListQuery = match req.query() {
+        Ok(q) => q,
+        Err(e) => return json_error(400, &format!("Invalid query string: {e}")),
+    };
+    let filters = match parse_list_filters(&query) {
+        Ok(f) => f,
+        Err(msg) => return json_error(400, &msg),
+    };
+    let include_spans = query_bool(query.include_spans.as_deref());
+    let Some(project) = get_project(kv, slug).await? else {
+        return json_error(404, &format!("Project \"{slug}\" is not registered."));
+    };
+    let stmt = build_trace_list_query(&filters, include_spans);
+    let result = match turso::query_rows(&project.db_url, &project.db_token, &stmt).await {
+        Ok(r) => r,
+        Err(e) => {
+            console_error!("pulse-trace: trace query failed project={slug}: {e}");
+            return json_error(
+                502,
+                &format!("Could not query traces for project \"{slug}\": {e}"),
+            );
+        }
+    };
+    let traces = match parse_trace_rows(&result) {
+        Ok(rows) => rows,
+        Err(e) => {
+            console_error!("pulse-trace: invalid stored trace data project={slug}: {e}");
+            return json_error(500, &format!("Stored trace data is invalid: {e}"));
+        }
+    };
+    let count = traces.len();
+    json_response(
+        200,
+        &json!({
+            "traces": traces,
+            "count": count,
+            "limit": filters.normalized_limit(),
+            "include_spans": include_spans,
+        }),
+    )
+}
+
+async fn admin_get_trace(kv: &KvStore, slug: &str, trace_id: &str) -> Result<Response> {
+    let normalized = trace_id.trim().to_ascii_lowercase();
+    if !is_lower_hex(&normalized, 32) || normalized == "0".repeat(32) {
+        return json_error(
+            400,
+            "Invalid trace id (expected 32 hex characters, not all zero).",
+        );
+    }
+    let Some(project) = get_project(kv, slug).await? else {
+        return json_error(404, &format!("Project \"{slug}\" is not registered."));
+    };
+    let stmt = build_trace_get_query(&normalized);
+    let result = match turso::query_rows(&project.db_url, &project.db_token, &stmt).await {
+        Ok(r) => r,
+        Err(e) => {
+            console_error!("pulse-trace: trace fetch failed project={slug}: {e}");
+            return json_error(
+                502,
+                &format!("Could not query traces for project \"{slug}\": {e}"),
+            );
+        }
+    };
+    let mut traces = match parse_trace_rows(&result) {
+        Ok(rows) => rows,
+        Err(e) => {
+            console_error!("pulse-trace: invalid stored trace data project={slug}: {e}");
+            return json_error(500, &format!("Stored trace data is invalid: {e}"));
+        }
+    };
+    let Some(trace) = traces.pop() else {
+        return json_error(
+            404,
+            &format!("Trace \"{normalized}\" was not found in project \"{slug}\"."),
+        );
+    };
+    json_response(200, &json!({ "trace": trace }))
 }
 
 async fn admin_list_projects(kv: &KvStore) -> Result<Response> {
