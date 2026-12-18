@@ -1,11 +1,6 @@
 name = "pulse-trace"
 main = "build/worker/shim.mjs"
 compatibility_date = "2026-12-01"
-# A project DB may live behind another Worker in this Cloudflare account
-# (e.g. the D1-backed quartu-trace-db Hrana endpoint). Cloudflare blocks
-# worker-to-worker fetches on the shared workers.dev zone (error 1042) unless
-# this flag makes global fetch go through the public internet.
-compatibility_flags = ["global_fetch_strictly_public"]
 workers_dev = true
 
 # `worker-build` compiles the Rust crate to WASM and writes build/worker/shim.mjs.
