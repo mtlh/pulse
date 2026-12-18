@@ -38,6 +38,45 @@ describe('doctor', () => {
     return configPath;
   }
 
+  async function writeBaseline(dir: string, contents: unknown): Promise<string> {
+    const baselinePath = path.join(dir, '.pulse/baseline.json');
+    await mkdir(path.dirname(baselinePath), { recursive: true });
+    await writeFile(baselinePath, JSON.stringify(contents), 'utf8');
+    return baselinePath;
+  }
+
+  async function writeMobileBaseline(dir: string, overrides: Record<string, unknown> = {}): Promise<string> {
+    return writeBaseline(dir, {
+      version: 2,
+      results: {
+        [`mobile::${URL}`]: {
+          url: URL,
+          preset: 'mobile',
+          runs: 3,
+          capturedAt: '2026-11-02T00:00:00.000Z',
+          metrics: { lcp: 1500 },
+          ...overrides,
+        },
+      },
+    });
+  }
+
+  async function writeApiBaseline(dir: string, apiUrl: string): Promise<string> {
+    return writeBaseline(dir, {
+      version: 3,
+      results: {},
+      apiResults: {
+        [`api::GET::${apiUrl}`]: {
+          url: apiUrl,
+          method: 'GET',
+          runs: 2,
+          capturedAt: '2026-11-02T00:00:00.000Z',
+          metrics: { ttfb: 100, duration: 200, bytes: 1024, status: 200 },
+        },
+      },
+    });
+  }
+
   it('fails when the config is missing', async () => {
     const dir = await workspace();
     const result = await runDoctor({
@@ -99,24 +138,18 @@ describe('doctor', () => {
   it('reads a version 1 baseline through the migration path', async () => {
     const dir = await workspace();
     const configPath = await writeConfig(dir);
-    const baselinePath = path.join(dir, '.pulse/baseline.json');
-    await mkdir(path.dirname(baselinePath), { recursive: true });
-    await writeFile(
-      baselinePath,
-      JSON.stringify({
-        version: 1,
-        results: {
-          [URL]: {
-            url: URL,
-            preset: 'mobile',
-            runs: 3,
-            capturedAt: '2026-11-02T00:00:00.000Z',
-            metrics: { lcp: 1500 },
-          },
+    const baselinePath = await writeBaseline(dir, {
+      version: 1,
+      results: {
+        [URL]: {
+          url: URL,
+          preset: 'mobile',
+          runs: 3,
+          capturedAt: '2026-11-02T00:00:00.000Z',
+          metrics: { lcp: 1500 },
         },
-      }),
-      'utf8',
-    );
+      },
+    });
 
     const result = await runDoctor({ configPath, baselinePath, skipNetwork: true });
 
@@ -132,24 +165,7 @@ describe('doctor', () => {
   it('fails an incompatible baseline entry instead of comparing it', async () => {
     const dir = await workspace();
     const configPath = await writeConfig(dir);
-    const baselinePath = path.join(dir, '.pulse/baseline.json');
-    await mkdir(path.dirname(baselinePath), { recursive: true });
-    await writeFile(
-      baselinePath,
-      JSON.stringify({
-        version: 2,
-        results: {
-          [`mobile::${URL}`]: {
-            url: URL,
-            preset: 'mobile',
-            runs: 1,
-            capturedAt: '2026-11-02T00:00:00.000Z',
-            metrics: { lcp: 1500 },
-          },
-        },
-      }),
-      'utf8',
-    );
+    const baselinePath = await writeMobileBaseline(dir, { runs: 1 });
 
     const result = await runDoctor({ configPath, baselinePath, skipNetwork: true });
 
@@ -165,25 +181,7 @@ describe('doctor', () => {
     const configPath = await writeConfig(dir, {
       api: [{ url: apiUrl, runs: 2 }],
     });
-    const baselinePath = path.join(dir, '.pulse/baseline.json');
-    await mkdir(path.dirname(baselinePath), { recursive: true });
-    await writeFile(
-      baselinePath,
-      JSON.stringify({
-        version: 3,
-        results: {},
-        apiResults: {
-          [`api::GET::${apiUrl}`]: {
-            url: apiUrl,
-            method: 'GET',
-            runs: 2,
-            capturedAt: '2026-11-02T00:00:00.000Z',
-            metrics: { ttfb: 100, duration: 200, bytes: 1024, status: 200 },
-          },
-        },
-      }),
-      'utf8',
-    );
+    const baselinePath = await writeApiBaseline(dir, apiUrl);
 
     const matched = await runDoctor({ configPath, baselinePath, skipNetwork: true });
     const pass = matched.checks.find((check) => check.name === `baseline api GET ${apiUrl}`);
@@ -197,25 +195,7 @@ describe('doctor', () => {
     const configPath = await writeConfig(dir, {
       api: [{ url: apiUrl, runs: 3 }],
     });
-    const baselinePath = path.join(dir, '.pulse/baseline.json');
-    await mkdir(path.dirname(baselinePath), { recursive: true });
-    await writeFile(
-      baselinePath,
-      JSON.stringify({
-        version: 3,
-        results: {},
-        apiResults: {
-          [`api::GET::${apiUrl}`]: {
-            url: apiUrl,
-            method: 'GET',
-            runs: 2,
-            capturedAt: '2026-11-02T00:00:00.000Z',
-            metrics: { ttfb: 100, duration: 200, bytes: 1024, status: 200 },
-          },
-        },
-      }),
-      'utf8',
-    );
+    const baselinePath = await writeApiBaseline(dir, apiUrl);
 
     const result = await runDoctor({ configPath, baselinePath, skipNetwork: true });
     const target = result.checks.find((check) => check.name === `baseline api GET ${apiUrl}`);
@@ -230,42 +210,36 @@ describe('doctor', () => {
       probe: [{ name: 'shell', command: 'echo', runs: 2 }],
       actions: [{ kind: 'command', name: 'build', command: 'echo', runs: 1 }],
     });
-    const baselinePath = path.join(dir, '.pulse/baseline.json');
-    await mkdir(path.dirname(baselinePath), { recursive: true });
-    await writeFile(
-      baselinePath,
-      JSON.stringify({
-        version: 3,
-        results: {},
-        apiResults: {},
-        probeResults: {
-          'probe::shell': {
-            name: 'shell',
-            runs: 5,
-            capturedAt: '2026-11-02T00:00:00.000Z',
-            metrics: {
-              windowVisible: 0,
-              viewLoading: 0,
-              domReady: 0,
-              revealed: 400,
-              loadComplete: 0,
-              loadingToReveal: 0,
-            },
+    const baselinePath = await writeBaseline(dir, {
+      version: 3,
+      results: {},
+      apiResults: {},
+      probeResults: {
+        'probe::shell': {
+          name: 'shell',
+          runs: 5,
+          capturedAt: '2026-11-02T00:00:00.000Z',
+          metrics: {
+            windowVisible: 0,
+            viewLoading: 0,
+            domReady: 0,
+            revealed: 400,
+            loadComplete: 0,
+            loadingToReveal: 0,
           },
         },
-        actionResults: {
-          'action::build': {
-            name: 'build',
-            label: 'build',
-            kind: 'command',
-            runs: 1,
-            capturedAt: '2026-11-02T00:00:00.000Z',
-            metrics: { duration: 100 },
-          },
+      },
+      actionResults: {
+        'action::build': {
+          name: 'build',
+          label: 'build',
+          kind: 'command',
+          runs: 1,
+          capturedAt: '2026-11-02T00:00:00.000Z',
+          metrics: { duration: 100 },
         },
-      }),
-      'utf8',
-    );
+      },
+    });
 
     const result = await runDoctor({ configPath, baselinePath, skipNetwork: true });
 
@@ -282,25 +256,7 @@ describe('doctor', () => {
   it('fails a baseline captured with a different Lighthouse major', async () => {
     const dir = await workspace();
     const configPath = await writeConfig(dir);
-    const baselinePath = path.join(dir, '.pulse/baseline.json');
-    await mkdir(path.dirname(baselinePath), { recursive: true });
-    await writeFile(
-      baselinePath,
-      JSON.stringify({
-        version: 2,
-        results: {
-          [`mobile::${URL}`]: {
-            url: URL,
-            preset: 'mobile',
-            runs: 3,
-            capturedAt: '2026-11-02T00:00:00.000Z',
-            lighthouseVersion: '1.0.0',
-            metrics: { lcp: 1500 },
-          },
-        },
-      }),
-      'utf8',
-    );
+    const baselinePath = await writeMobileBaseline(dir, { lighthouseVersion: '1.0.0' });
 
     const result = await runDoctor({ configPath, baselinePath, skipNetwork: true });
 

@@ -330,38 +330,37 @@ export function resolveProbeTargets(config: PulseConfig): ResolvedProbeTarget[] 
 export function resolveActions(config: PulseConfig): ResolvedAction[] {
   const resolved: ResolvedAction[] = [];
   for (const action of config.actions ?? []) {
-    if (action.kind === 'ui') {
-      resolved.push({
-        name: action.name,
-        label: action.label ?? action.name,
-        kind: 'ui',
-        url: action.url,
-        preset: action.preset ?? config.preset,
-        auth: action.auth,
-        expect: action.expect,
-        steps: action.steps,
-        args: [],
-        env: {},
-        runs: action.runs ?? config.runs,
-        retries: config.retries ?? DEFAULT_RETRIES,
-        timeoutMs: action.timeoutMs ?? config.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-        budgets: mergeActionBudgets(config.actionBudgets, action.budgets),
-      });
-    } else if (action.kind === 'command') {
-      resolved.push({
-        name: action.name,
-        label: action.label ?? action.name,
-        kind: 'command',
-        command: action.command,
-        args: action.args ?? [],
-        env: action.env ?? {},
-        cwd: action.cwd,
-        runs: action.runs ?? config.runs,
-        retries: config.retries ?? DEFAULT_RETRIES,
-        timeoutMs: action.timeoutMs ?? config.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-        budgets: mergeActionBudgets(config.actionBudgets, action.budgets),
-      });
-    }
+    if (action.kind !== 'ui' && action.kind !== 'command') continue;
+    const common = {
+      name: action.name,
+      label: action.label ?? action.name,
+      runs: action.runs ?? config.runs,
+      retries: config.retries ?? DEFAULT_RETRIES,
+      timeoutMs: action.timeoutMs ?? config.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      budgets: mergeActionBudgets(config.actionBudgets, action.budgets),
+    };
+    resolved.push(
+      action.kind === 'ui'
+        ? {
+            ...common,
+            kind: 'ui',
+            url: action.url,
+            preset: action.preset ?? config.preset,
+            auth: action.auth,
+            expect: action.expect,
+            steps: action.steps,
+            args: [],
+            env: {},
+          }
+        : {
+            ...common,
+            kind: 'command',
+            command: action.command,
+            args: action.args ?? [],
+            env: action.env ?? {},
+            cwd: action.cwd,
+          },
+    );
   }
   return resolved;
 }

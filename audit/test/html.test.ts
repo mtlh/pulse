@@ -1,17 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { probeMetrics } from '../src/metrics.js';
 import { renderHtml } from '../src/reporters/html.js';
 import type {
-  ActionReportEntry,
   ApiReportEntry,
   ApiResult,
   AuditMetrics,
   AuditResult,
-  Check,
-  ProbeReportEntry,
   PulseReport,
   ReportEntry,
 } from '../src/types.js';
+import { actionEntry, check, probeEntry } from './support.js';
 
 const evil = '<script>window.pwned = 1</script><img src=x onerror="window.pwned = 1">';
 
@@ -38,21 +35,6 @@ const BASE_METRICS: AuditMetrics = {
 
 function metrics(overrides: Partial<AuditMetrics> = {}): AuditMetrics {
   return { ...BASE_METRICS, ...overrides };
-}
-
-function check(overrides: Partial<Check>): Check {
-  return {
-    metric: 'lcp',
-    label: 'LCP',
-    value: 1545,
-    formatted: '1.55s',
-    format: 'ms',
-    max: 2500,
-    status: 'pass',
-    severity: 'error',
-    reason: 'within budget',
-    ...overrides,
-  };
 }
 
 function audit(overrides: Partial<AuditResult> = {}): AuditResult {
@@ -553,38 +535,9 @@ describe('renderHtml', () => {
   });
 
   it('renders probe and action run variance (probe spread over measured runs only)', () => {
-    const probe: ProbeReportEntry = {
-      name: 'electron-shell',
-      result: {
-        name: 'electron-shell',
-        runs: 3,
-        capturedAt: '2026-11-02T00:00:00.000Z',
-        metrics: probeMetrics({ revealed: 150 }),
-        samples: [{ revealed: 100 }, {}, { revealed: 200 }],
-        presentMetrics: ['revealed'],
-      },
-      baseline: null,
-      checks: [check({ metric: 'revealed', label: 'revealed', value: 150, formatted: '150ms' })],
-    };
-    const action: ActionReportEntry = {
-      name: 'build',
-      label: 'build',
-      kind: 'command',
-      result: {
-        name: 'build',
-        label: 'build',
-        kind: 'command',
-        runs: 2,
-        capturedAt: '2026-11-02T00:00:00.000Z',
-        metrics: { duration: 150 },
-        samples: [{ duration: 100 }, { duration: 200 }],
-        presentMetrics: ['duration'],
-      },
-      baseline: null,
-      checks: [check({ metric: 'duration', label: 'Duration', value: 150, formatted: '150ms' })],
-    };
-
-    const html = renderHtml(report({ results: [], probeResults: [probe], actionResults: [action] }));
+    const html = renderHtml(
+      report({ results: [], probeResults: [probeEntry()], actionResults: [actionEntry()] }),
+    );
 
     expect(html).toContain('Run variance');
     expect(html).toContain('id="probe-1"');

@@ -1,30 +1,11 @@
 import { existsSync } from 'node:fs';
-import { createServer } from 'node:http';
 import { writeFile } from 'node:fs/promises';
-import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { BaselineFile, PulseConfig } from '../../src/types.js';
+import { freePort } from '../http-helpers.js';
 import { startFixture, type FixtureSite } from './fixture.js';
 import { makeWorkspace, readJson, readReport, removeWorkspace, runCli, writeConfig } from './helpers.js';
-
-async function freePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      resolve();
-    });
-  });
-  const port = (server.address() as AddressInfo).port;
-  await new Promise<void>((resolve, reject) => {
-    server.close((error) => {
-      if (error) reject(error);
-      else resolve();
-    });
-  });
-  return port;
-}
 
 const CANONICAL_API = 'https://api.pulse.invalid/api/bytes';
 

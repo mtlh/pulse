@@ -1,10 +1,10 @@
 import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MAX_API_BODY_BYTES, pickMedianApiSample, runApiAudit } from '../src/api.js';
 import { compareApiResult, expectedStatus } from '../src/compare.js';
 import type { ApiMetrics, ApiResult, ResolvedApiTarget } from '../src/types.js';
+import { closeServer, listenOnRandomPort } from './http-helpers.js';
 
 interface TestServer {
   url: string;
@@ -127,24 +127,10 @@ async function startServer(): Promise<TestServer> {
     response.end('ok');
   });
 
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      server.off('error', reject);
-      resolve();
-    });
-  });
-
-  const { port } = server.address() as AddressInfo;
+  const port = await listenOnRandomPort(server);
   return {
     url: `http://127.0.0.1:${port}`,
-    close: () =>
-      new Promise<void>((resolve, reject) => {
-        server.close((error) => {
-          if (error) reject(error);
-          else resolve();
-        });
-      }),
+    close: () => closeServer(server),
   };
 }
 

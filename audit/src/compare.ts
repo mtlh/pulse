@@ -5,6 +5,7 @@ import {
   PROBE_METRICS,
   budgetRuleConfigured,
   type AuditMetricDefinition,
+  type MetricDefinition,
 } from './metrics.js';
 import type {
   A11yImpact,
@@ -311,6 +312,25 @@ function evaluateBudget(input: BudgetEvaluation): Check {
   };
 }
 
+function evaluateMetricBudget(
+  metric: MetricDefinition,
+  value: number,
+  baselineValue: number | undefined,
+  rule: BudgetRule,
+  strict: boolean,
+): Check {
+  return evaluateBudget({
+    metric: metric.key,
+    label: metric.label,
+    value,
+    baselineValue,
+    rule,
+    format: metric.format,
+    defaultSeverity: metric.defaultSeverity,
+    strict,
+  });
+}
+
 function evaluateMetric(
   metric: AuditMetricDefinition,
   current: AuditResult,
@@ -320,16 +340,13 @@ function evaluateMetric(
   const rule = config.budgets[metric.key];
   if (!budgetRuleConfigured(rule)) return null;
 
-  return evaluateBudget({
-    metric: metric.key,
-    label: metric.label,
-    value: current.metrics[metric.key],
-    baselineValue: baseline?.metrics[metric.key],
+  return evaluateMetricBudget(
+    metric,
+    current.metrics[metric.key],
+    baseline?.metrics[metric.key],
     rule,
-    format: metric.format,
-    defaultSeverity: metric.defaultSeverity,
-    strict: config.strict === true,
-  });
+    config.strict === true,
+  );
 }
 
 function evaluateA11y(current: AuditResult, baseline: AuditResult | null, config: PulseConfig): Check[] {
@@ -516,16 +533,13 @@ export function compareProbeResult(
   for (const metric of PROBE_METRICS) {
     const rule = budgets[metric.key];
     if (!budgetRuleConfigured(rule)) continue;
-    const check = evaluateBudget({
-      metric: metric.key,
-      label: metric.label,
-      value: current.metrics[metric.key],
-      baselineValue: baseline?.metrics[metric.key],
+    const check = evaluateMetricBudget(
+      metric,
+      current.metrics[metric.key],
+      baseline?.metrics[metric.key],
       rule,
-      format: metric.format,
-      defaultSeverity: metric.defaultSeverity,
-      strict: strict === true,
-    });
+      strict === true,
+    );
     // A missing milestone is not a 0 ms launch. Budgets on unmeasured
     // metrics fail with the probe diagnosis instead of passing on zero.
     checks.push(
@@ -677,16 +691,13 @@ export function compareApiResult(
     if (!budgetRuleConfigured(rule)) continue;
 
     checks.push(
-      evaluateBudget({
-        metric: metric.key,
-        label: metric.label,
-        value: current.metrics[metric.key],
-        baselineValue: baseline?.metrics[metric.key],
+      evaluateMetricBudget(
+        metric,
+        current.metrics[metric.key],
+        baseline?.metrics[metric.key],
         rule,
-        format: metric.format,
-        defaultSeverity: metric.defaultSeverity,
-        strict: options.strict === true,
-      }),
+        options.strict === true,
+      ),
     );
   }
 

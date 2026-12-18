@@ -1,5 +1,5 @@
 import { createServer, type Server, type ServerResponse } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { closeServer, listenOnRandomPort } from '../http-helpers.js';
 
 /**
  * Deterministic local site used by the end-to-end flows.
@@ -278,24 +278,10 @@ export async function startFixture(): Promise<FixtureSite> {
     response.end(route.body);
   });
 
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      server.off('error', reject);
-      resolve();
-    });
-  });
-
-  const { port } = server.address() as AddressInfo;
+  const port = await listenOnRandomPort(server);
   return {
     url: `http://127.0.0.1:${port}/`,
     state,
-    close: () =>
-      new Promise<void>((resolve, reject) => {
-        server.close((error) => {
-          if (error) reject(error);
-          else resolve();
-        });
-      }),
+    close: () => closeServer(server),
   };
 }

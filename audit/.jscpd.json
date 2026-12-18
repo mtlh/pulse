@@ -1,0 +1,7 @@
+{
+  "minLines": 6,
+  "minTokens": 80,
+  "threshold": 0,
+  "reporters": ["console"],
+  "ignore": ["**/node_modules/**", "**/dist/**", "**/coverage/**", "**/.pulse/**", "**/.pulse-*/**"]
+}

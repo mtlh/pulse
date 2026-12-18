@@ -652,10 +652,12 @@ npm run battle-test  # live portfolio sequence
 npm run bench -- --fixture 4 --runs 3 --concurrency 2  # per-phase timings
 ```
 
-`eslint.config.js` enables `typescript-eslint`'s strict type-aware preset plus explicit
-correctness rules: no floating promises, no unsafe `any` flow, exhaustive switches, import
-cycles, atomic async updates and promise-rejection errors. CI runs the same `npm run lint`
-gate as the build and test jobs.
+`eslint.config.js` enables `typescript-eslint`'s strict type-aware presets plus explicit
+correctness rules: no floating promises, no explicit `any` anywhere (tests included), exhaustive
+switches, import cycles, atomic async updates and promise-rejection errors. `npm run lint` also
+runs `jscpd` over `src`, `scripts` and `test` and fails on duplicated blocks (6+ lines / 80+
+tokens), while Prettier (`npm run format:check`) keeps formatting uniform. CI runs the same
+`npm run lint` and format gates as the build and test jobs.
 
 `npm run typecheck` runs TypeScript 7's native `tsc` from `@typescript/native` directly. The
 `typescript` name stays on the 6.x compatibility release because `typescript-eslint` and

@@ -3,15 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { renderMarkdown, upsertSummary } from '../src/reporters/summary.js';
-import { probeMetrics } from '../src/metrics.js';
-import type {
-  ActionReportEntry,
-  ApiReportEntry,
-  AuditMetrics,
-  Check,
-  ProbeReportEntry,
-  PulseReport,
-} from '../src/types.js';
+import type { ApiReportEntry, AuditMetrics, PulseReport } from '../src/types.js';
+import { actionEntry, check, probeEntry } from './support.js';
 
 const METRICS: AuditMetrics = {
   lcp: 1545,
@@ -33,21 +26,6 @@ const METRICS: AuditMetrics = {
   consoleErrors: 0,
   violations: 0,
 };
-
-function check(overrides: Partial<Check>): Check {
-  return {
-    metric: 'lcp',
-    label: 'LCP',
-    value: 1545,
-    formatted: '1.55s',
-    format: 'ms',
-    max: 2500,
-    status: 'pass',
-    severity: 'error',
-    reason: 'within budget',
-    ...overrides,
-  };
-}
 
 function report(overrides: Partial<PulseReport> = {}): PulseReport {
   return {
@@ -122,42 +100,6 @@ function apiEntry(): ApiReportEntry {
         reason: 'within expected status',
       }),
     ],
-  };
-}
-
-function probeEntry(): ProbeReportEntry {
-  return {
-    name: 'electron-shell',
-    result: {
-      name: 'electron-shell',
-      runs: 3,
-      capturedAt: '2026-11-02T00:00:00.000Z',
-      metrics: probeMetrics({ revealed: 150 }),
-      samples: [{ revealed: 100 }, {}, { revealed: 200 }],
-      presentMetrics: ['revealed'],
-    },
-    baseline: null,
-    checks: [check({ metric: 'revealed', label: 'revealed', value: 150, formatted: '150ms' })],
-  };
-}
-
-function actionEntry(): ActionReportEntry {
-  return {
-    name: 'build',
-    label: 'build',
-    kind: 'command',
-    result: {
-      name: 'build',
-      label: 'build',
-      kind: 'command',
-      runs: 2,
-      capturedAt: '2026-11-02T00:00:00.000Z',
-      metrics: { duration: 150 },
-      samples: [{ duration: 100 }, { duration: 200 }],
-      presentMetrics: ['duration'],
-    },
-    baseline: null,
-    checks: [check({ metric: 'duration', label: 'Duration', value: 150, formatted: '150ms' })],
   };
 }
 

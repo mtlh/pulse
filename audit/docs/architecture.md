@@ -69,6 +69,7 @@ metrics varied and `spreadText` renders the compact fragment, so all three repor
 | `util/retry.ts`      | `withRetries`, the one retry loop every runner shares                                     |
 | `util/subprocess.ts` | placeholder substitution, capped capture, tree-kill, close-settling for measured commands |
 | `util/metric-bag.ts` | JSON metric-bag parsing shared by probes and command actions                              |
+| `util/page-text.ts`  | browser-side body-text reader shared by the fast path and intended-page probe             |
 
 Config, baseline, JSON, HTML and Markdown writers all use `util/files.ts`. That is what keeps
 the missing-parent-directory behaviour, UTF-8 encoding and trailing newline identical across

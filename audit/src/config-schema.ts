@@ -211,14 +211,18 @@ export function buildConfigSchema(z: ZodModule) {
     })
     .strict();
 
+  const commandFieldsSchema = {
+    command: z.string().min(1),
+    args: z.array(z.string()).optional(),
+    env: z.record(z.string(), z.string()).optional(),
+    cwd: z.string().min(1).optional(),
+  };
+
   const probeTargetSchema = z
     .object({
       name: z.string().min(1).optional(),
       url: auditUrlSchema.optional(),
-      command: z.string().min(1),
-      args: z.array(z.string()).optional(),
-      env: z.record(z.string(), z.string()).optional(),
-      cwd: z.string().min(1).optional(),
+      ...commandFieldsSchema,
       runs: runsSchema(20).optional(),
       timeoutMs: timeoutMsSchema.optional(),
       freshProfile: z.boolean().optional(),
@@ -381,10 +385,7 @@ export function buildConfigSchema(z: ZodModule) {
       name: actionNameSchema,
       label: z.string().min(1).optional(),
       kind: z.literal('command'),
-      command: z.string().min(1),
-      args: z.array(z.string()).optional(),
-      env: z.record(z.string(), z.string()).optional(),
-      cwd: z.string().min(1).optional(),
+      ...commandFieldsSchema,
       runs: actionRunsSchema,
       timeoutMs: actionTimeoutSchema,
       budgets: actionBudgetsSchema.optional(),

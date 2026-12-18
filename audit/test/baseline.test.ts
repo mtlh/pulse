@@ -16,31 +16,8 @@ import {
   readBaseline,
 } from '../src/baseline.js';
 import { probeMetrics } from '../src/metrics.js';
-import type { ApiResult, AuditMetrics, AuditResult, BaselineFile, ProbeResult } from '../src/types.js';
-
-function metrics(overrides: Partial<AuditMetrics> = {}): AuditMetrics {
-  return {
-    lcp: 1600,
-    cls: 0.01,
-    tbt: 50,
-    fcp: 1200,
-    ttfb: 300,
-    js: 100_000,
-    css: 20_000,
-    fonts: 30_000,
-    images: 200_000,
-    total: 400_000,
-    requests: 3,
-    failedRequests: 0,
-    thirdPartyBytes: 0,
-    thirdPartyRequests: 0,
-    longTasks: 0,
-    thirdPartyMainThread: 0,
-    consoleErrors: 0,
-    violations: 2,
-    ...overrides,
-  };
-}
+import type { ApiResult, AuditResult, BaselineFile, ProbeResult } from '../src/types.js';
+import { metrics } from './support.js';
 
 function result(overrides: Partial<AuditResult> = {}): AuditResult {
   return {

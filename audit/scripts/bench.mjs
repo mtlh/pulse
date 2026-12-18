@@ -86,20 +86,16 @@ const {
   targetUrl,
 } = pulse;
 
-let pages;
+let config;
 if (options.config) {
-  const config = await loadConfig(options.config);
-  if (options.runs !== undefined) config.runs = options.runs;
-  if (options.concurrency !== undefined) config.concurrency = options.concurrency;
-  if (options.warmup !== undefined) config.warmup = options.warmup;
-  pages = resolveTargets(config);
+  config = await loadConfig(options.config);
 } else {
-  const config = defaultConfig(options.urls);
-  if (options.runs !== undefined) config.runs = options.runs;
-  if (options.concurrency !== undefined) config.concurrency = options.concurrency;
-  if (options.warmup !== undefined) config.warmup = options.warmup;
-  pages = resolveTargets(config);
+  config = defaultConfig(options.urls);
 }
+if (options.runs !== undefined) config.runs = options.runs;
+if (options.concurrency !== undefined) config.concurrency = options.concurrency;
+if (options.warmup !== undefined) config.warmup = options.warmup;
+const pages = resolveTargets(config);
 
 const concurrency = options.concurrency ?? pages[0]?.concurrency ?? 1;
 const timings = new Map();
