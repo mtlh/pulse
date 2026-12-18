@@ -1,0 +1,4 @@
+# Local development only (wrangler dev). Never commit real secrets.
+PULSE_TRACE_ADMIN_TOKEN=change-me-to-a-long-random-admin-token
+PULSE_TRACE_RATE_LIMIT_PER_MINUTE=120
+# PULSE_TRACE_MAX_TRACES_PER_PROJECT=20000
