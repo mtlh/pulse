@@ -13,10 +13,7 @@ use crate::limits::{
     MAX_ATTRIBUTES_PER_SPAN, MAX_ATTRIBUTE_KEY_CHARS, MAX_ATTRIBUTE_VALUE_CHARS, MAX_NAME_CHARS,
     MAX_ROUTE_CHARS, MAX_SERVICE_VERSION_CHARS, MAX_SPANS_PER_REQUEST, MAX_STATUS_MESSAGE_CHARS,
 };
-use crate::redact::{
-    cap_attribute_value, decode_any_value, is_sensitive_key, is_url_like_key, redact_url_value,
-    truncate_string,
-};
+use crate::redact::{decode_any_value, decode_any_value_capped, truncate_string, NormalizedKey};
 use crate::time::{nano_delta_to_ms, nano_to_epoch_ms, parse_unix_nano, round_ms};
 
 /// Thrown when the request body is valid JSON but not an OTLP trace payload.
@@ -105,21 +102,56 @@ fn as_string(value: Option<&Value>) -> Option<&str> {
     }
 }
 
-fn attribute_entries(raw: Option<&Value>) -> Option<Vec<(String, Option<&Value>)>> {
-    match raw? {
-        Value::Array(items) => {
-            let mut out = Vec::new();
-            for entry in items {
-                if let Some(obj) = entry.as_object() {
-                    if let Some(Value::String(key)) = obj.get("key") {
-                        out.push((key.clone(), obj.get("value")));
+fn strip_prefix_ignore_ascii_case<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
+    value
+        .get(..prefix.len())
+        .filter(|candidate| candidate.eq_ignore_ascii_case(prefix))
+        .map(|_| &value[prefix.len()..])
+}
+
+fn normalize_hex_id(raw: Option<&str>, len: usize) -> Option<String> {
+    let raw = raw?;
+    if raw.len() != len
+        || !raw.bytes().all(|b| b.is_ascii_hexdigit())
+        || !raw.bytes().any(|b| b != b'0')
+    {
+        return None;
+    }
+    Some(raw.to_ascii_lowercase())
+}
+
+enum AttributeEntries<'a> {
+    Array(std::slice::Iter<'a, Value>),
+    Object(serde_json::map::Iter<'a>),
+    Empty,
+}
+
+impl<'a> Iterator for AttributeEntries<'a> {
+    type Item = (&'a str, Option<&'a Value>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            AttributeEntries::Array(items) => {
+                for entry in items.by_ref() {
+                    if let Some(obj) = entry.as_object() {
+                        if let Some(Value::String(key)) = obj.get("key") {
+                            return Some((key.as_str(), obj.get("value")));
+                        }
                     }
                 }
+                None
             }
-            Some(out)
+            AttributeEntries::Object(map) => map.next().map(|(k, v)| (k.as_str(), Some(v))),
+            AttributeEntries::Empty => None,
         }
-        Value::Object(map) => Some(map.iter().map(|(k, v)| (k.clone(), Some(v))).collect()),
-        _ => None,
+    }
+}
+
+fn attribute_entries<'a>(raw: Option<&'a Value>) -> AttributeEntries<'a> {
+    match raw {
+        Some(Value::Array(items)) => AttributeEntries::Array(items.iter()),
+        Some(Value::Object(map)) => AttributeEntries::Object(map.iter()),
+        _ => AttributeEntries::Empty,
     }
 }
 
@@ -132,13 +164,11 @@ struct AttributeStats {
 
 fn sanitize_span_attributes(raw: Option<&Value>, stats: &mut AttributeStats) -> Map<String, Value> {
     let mut out = Map::new();
-    let Some(entries) = attribute_entries(raw) else {
-        return out;
-    };
     let mut kept = 0usize;
 
-    for (key, value) in entries {
-        if is_sensitive_key(&key) {
+    for (key, value) in attribute_entries(raw) {
+        let normalized = NormalizedKey::new(key);
+        if normalized.is_sensitive(key) {
             stats.sensitive_dropped += 1;
             continue;
         }
@@ -147,29 +177,29 @@ fn sanitize_span_attributes(raw: Option<&Value>, stats: &mut AttributeStats) -> 
             continue;
         }
         let Some(value) = value else { continue };
-        let Some(decoded) = decode_any_value(value, 0) else {
+        let url_like = normalized.is_url_like(key);
+        let Some((capped, truncated)) =
+            decode_any_value_capped(value, url_like, MAX_ATTRIBUTE_VALUE_CHARS)
+        else {
             continue;
         };
-
-        let mut candidate = decoded;
-        if is_url_like_key(&key) {
-            if let Value::String(s) = &candidate {
-                candidate = Value::String(redact_url_value(s));
-            }
-        }
-        let (capped, truncated) = cap_attribute_value(candidate, MAX_ATTRIBUTE_VALUE_CHARS);
         if truncated {
             stats.values_truncated += 1;
         }
-        let (key_capped, key_truncated) = truncate_string(&key, MAX_ATTRIBUTE_KEY_CHARS);
+        let (key_capped, key_truncated) = truncate_string(key, MAX_ATTRIBUTE_KEY_CHARS);
         if key_truncated {
             stats.values_truncated += 1;
         }
 
-        if !out.contains_key(&key_capped) {
-            kept += 1;
+        match out.entry(key_capped) {
+            serde_json::map::Entry::Vacant(entry) => {
+                kept += 1;
+                entry.insert(capped);
+            }
+            serde_json::map::Entry::Occupied(mut entry) => {
+                entry.insert(capped);
+            }
         }
-        out.insert(key_capped, capped);
     }
     out
 }
@@ -179,12 +209,9 @@ fn decode_resource_attributes(raw_resource: Option<&Value>) -> Map<String, Value
     let Some(obj) = raw_resource.and_then(|r| r.as_object()) else {
         return out;
     };
-    let Some(entries) = attribute_entries(obj.get("attributes")) else {
-        return out;
-    };
-    for (key, value) in entries.into_iter().take(256) {
+    for (key, value) in attribute_entries(obj.get("attributes")).take(256) {
         if let Some(decoded) = value.and_then(|v| decode_any_value(v, 0)) {
-            out.insert(key, decoded);
+            out.insert(key.to_string(), decoded);
         }
     }
     out
@@ -206,16 +233,21 @@ pub fn normalize_kind(raw: Option<&Value>) -> &'static str {
             _ => "internal",
         },
         Some(Value::String(s)) => {
-            let upper = s.to_ascii_uppercase();
-            let token = upper.strip_prefix("SPAN_KIND_").unwrap_or(&upper);
-            match token {
-                "INTERNAL" => "internal",
-                "SERVER" => "server",
-                "CLIENT" => "client",
-                "PRODUCER" => "producer",
-                "CONSUMER" => "consumer",
-                "UNSPECIFIED" | "" => "unspecified",
-                _ => "internal",
+            let token = strip_prefix_ignore_ascii_case(s, "SPAN_KIND_").unwrap_or(s);
+            if token.eq_ignore_ascii_case("INTERNAL") {
+                "internal"
+            } else if token.eq_ignore_ascii_case("SERVER") {
+                "server"
+            } else if token.eq_ignore_ascii_case("CLIENT") {
+                "client"
+            } else if token.eq_ignore_ascii_case("PRODUCER") {
+                "producer"
+            } else if token.eq_ignore_ascii_case("CONSUMER") {
+                "consumer"
+            } else if token.is_empty() || token.eq_ignore_ascii_case("UNSPECIFIED") {
+                "unspecified"
+            } else {
+                "internal"
             }
         }
         _ => "internal",
@@ -227,19 +259,14 @@ pub fn normalize_status(raw: Option<&Value>) -> (&'static str, Option<String>) {
         return ("unset", None);
     };
     let code = obj.get("code");
-    let token = as_string(code).map(|s| {
-        let upper = s.to_ascii_uppercase();
-        upper
-            .strip_prefix("STATUS_CODE_")
-            .unwrap_or(&upper)
-            .to_string()
-    });
+    let token =
+        as_string(code).map(|s| strip_prefix_ignore_ascii_case(s, "STATUS_CODE_").unwrap_or(s));
     let is_number =
         |target: f64| matches!(code, Some(Value::Number(n)) if n.as_f64() == Some(target));
 
-    let status = if is_number(1.0) || token.as_deref() == Some("OK") {
+    let status = if is_number(1.0) || token.is_some_and(|t| t.eq_ignore_ascii_case("OK")) {
         "ok"
-    } else if is_number(2.0) || token.as_deref() == Some("ERROR") {
+    } else if is_number(2.0) || token.is_some_and(|t| t.eq_ignore_ascii_case("ERROR")) {
         "error"
     } else {
         "unset"
@@ -415,20 +442,25 @@ fn pick_root_index(spans: &[ParsedSpan]) -> usize {
 
 fn build_trace(trace_id: String, mut spans: Vec<ParsedSpan>) -> ParsedTrace {
     // Self time = span duration minus the summed duration of its direct children, clamped at >= 0.
-    let span_ids: HashSet<&str> = spans.iter().map(|s| s.span_id.as_str()).collect();
-    let mut child_sum: HashMap<String, f64> = HashMap::new();
+    let span_index: HashMap<&str, usize> = spans
+        .iter()
+        .enumerate()
+        .map(|(index, span)| (span.span_id.as_str(), index))
+        .collect();
+    let mut child_sum = vec![0.0f64; spans.len()];
     for child in &spans {
         let Some(parent_id) = child.parent_span_id.as_deref() else {
             continue;
         };
-        if parent_id == child.span_id || !span_ids.contains(parent_id) {
+        if parent_id == child.span_id {
             continue;
         }
-        *child_sum.entry(parent_id.to_string()).or_insert(0.0) += child.duration_ms;
+        if let Some(&parent_index) = span_index.get(parent_id) {
+            child_sum[parent_index] += child.duration_ms;
+        }
     }
-    for span in spans.iter_mut() {
-        let sum = child_sum.get(&span.span_id).copied().unwrap_or(0.0);
-        span.self_time_ms = round_ms((span.duration_ms - sum).max(0.0));
+    for (index, span) in spans.iter_mut().enumerate() {
+        span.self_time_ms = round_ms((span.duration_ms - child_sum[index]).max(0.0));
     }
 
     let root_idx = pick_root_index(&spans);
@@ -519,7 +551,7 @@ pub fn parse_otlp_request(
         over_cap: 0,
     };
     let mut attr_stats = AttributeStats::default();
-    let mut seen_span_keys: HashSet<String> = HashSet::new();
+    let mut seen_span_keys: HashSet<[u8; 48]> = HashSet::new();
     let mut spans_by_trace: HashMap<String, Vec<ParsedSpan>> = HashMap::new();
     let mut accepted = 0usize;
 
@@ -576,35 +608,17 @@ pub fn parse_otlp_request(
                     continue;
                 };
 
-                let trace_id = as_string(raw_span.get("traceId"))
-                    .map(|s| s.to_ascii_lowercase())
-                    .unwrap_or_default();
-                let span_id = as_string(raw_span.get("spanId"))
-                    .map(|s| s.to_ascii_lowercase())
-                    .unwrap_or_default();
-                let trace_id_ok = trace_id.len() == 32
-                    && trace_id.bytes().all(|b| b.is_ascii_hexdigit())
-                    && trace_id != "0".repeat(32);
-                let span_id_ok = span_id.len() == 16
-                    && span_id.bytes().all(|b| b.is_ascii_hexdigit())
-                    && span_id != "0".repeat(16);
-                if !trace_id_ok || !span_id_ok {
+                let Some(trace_id) = normalize_hex_id(as_string(raw_span.get("traceId")), 32)
+                else {
                     rejections.invalid += 1;
                     continue;
-                }
+                };
+                let Some(span_id) = normalize_hex_id(as_string(raw_span.get("spanId")), 16) else {
+                    rejections.invalid += 1;
+                    continue;
+                };
 
-                let mut parent_span_id: Option<String> = None;
-                let raw_parent = as_string(raw_span.get("parentSpanId"))
-                    .map(|s| s.to_ascii_lowercase())
-                    .unwrap_or_default();
-                let zero_span = "0".repeat(16);
-                if !raw_parent.is_empty() && raw_parent != zero_span {
-                    let valid_parent =
-                        raw_parent.len() == 16 && raw_parent.bytes().all(|b| b.is_ascii_hexdigit());
-                    if valid_parent {
-                        parent_span_id = Some(raw_parent);
-                    }
-                }
+                let parent_span_id = normalize_hex_id(as_string(raw_span.get("parentSpanId")), 16);
 
                 let start_ns = raw_span.get("startTimeUnixNano").and_then(parse_unix_nano);
                 let end_ns = raw_span.get("endTimeUnixNano").and_then(parse_unix_nano);
@@ -613,7 +627,9 @@ pub fn parse_otlp_request(
                     continue;
                 };
 
-                let duplicate_key = format!("{trace_id}|{span_id}");
+                let mut duplicate_key = [0u8; 48];
+                duplicate_key[..32].copy_from_slice(trace_id.as_bytes());
+                duplicate_key[32..].copy_from_slice(span_id.as_bytes());
                 if !seen_span_keys.insert(duplicate_key) {
                     rejections.duplicate += 1;
                     continue;
@@ -823,6 +839,7 @@ pub fn build_trace_blob(trace: &ParsedTrace, max_bytes: usize) -> (String, bool)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::redact::is_sensitive_key;
     use serde_json::json;
 
     const FIXTURE: &str = include_str!("../../../fixtures/sample-otlp.json");
@@ -982,7 +999,9 @@ mod tests {
         assert_eq!(normalize_kind(Some(&json!(5))), "consumer");
         assert_eq!(normalize_kind(Some(&json!(99))), "internal");
         assert_eq!(normalize_kind(Some(&json!("SPAN_KIND_CLIENT"))), "client");
+        assert_eq!(normalize_kind(Some(&json!("span_kind_Client"))), "client");
         assert_eq!(normalize_kind(Some(&json!("producer"))), "producer");
+        assert_eq!(normalize_kind(Some(&json!("SPAN_KIND_"))), "unspecified");
         assert_eq!(normalize_kind(None), "internal");
         assert_eq!(
             normalize_status(Some(&json!({"code": 1, "message": "ok"}))).0,
@@ -993,6 +1012,13 @@ mod tests {
                 &json!({"code": "STATUS_CODE_ERROR", "message": "boom"})
             )),
             ("error", Some("boom".to_string()))
+        );
+        assert_eq!(
+            normalize_status(Some(
+                &json!({"code": "status_code_error", "message": "low"})
+            ))
+            .0,
+            "error"
         );
         assert_eq!(normalize_status(None), ("unset", None));
     }
@@ -1029,6 +1055,141 @@ mod tests {
             .iter()
             .any(|n| n.contains("sensitive attribute")));
         assert!(result.notes.iter().any(|n| n.contains("32-attribute cap")));
+    }
+
+    #[test]
+    fn sanitises_attribute_shapes_caps_truncation_and_duplicates() {
+        let long_key = "z".repeat(130);
+        let long_unicode_value = "é".repeat(600);
+        let attrs = vec![
+            json!({"key": "url.full", "value": {"stringValue": "https://u:p@example.com/a?token=1#frag"}}),
+            json!({"key": "accessToken", "value": {"stringValue": "secret"}}),
+            json!({"key": "http.request.header.x_csrf_token", "value": {"stringValue": "secret"}}),
+            json!({"key": "db.statement", "value": {"stringValue": "select 1"}}),
+            json!({"key": "binary.data", "value": {"bytesValue": "AQID"}}),
+            json!({"key": "http.response.status_code", "value": {"intValue": "503"}}),
+            json!({"key": "array.value", "value": {"arrayValue": {"values": [{"intValue": "1"}, {"stringValue": "a"}]}}}),
+            json!({"key": "kv.list", "value": {"kvlistValue": {"values": [
+                {"key": "ok", "value": {"intValue": "1"}},
+                {"key": "authorization", "value": {"stringValue": "secret"}}
+            ]}}}),
+            json!({"key": long_key, "value": {"stringValue": "long key"}}),
+            json!({"key": "dup", "value": {"stringValue": "first"}}),
+            json!({"key": "dup", "value": {"stringValue": "second"}}),
+            json!({"key": "unicode.value", "value": {"stringValue": long_unicode_value}}),
+            json!({"key": "custom.note", "value": {"stringValue": "hello"}}),
+            json!({"key": "missing.value"}),
+        ];
+        let payload = spans_payload(vec![json!({
+            "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+            "spanId": "a100000000000001",
+            "name": "n",
+            "startTimeUnixNano": "1000000000",
+            "endTimeUnixNano": "2000000000",
+            "attributes": attrs
+        })]);
+        let result = parse_otlp_request(&payload, 10).unwrap();
+        let attrs = &result.traces[0].spans[0].attributes;
+        assert_eq!(attrs.len(), 9);
+        assert_eq!(
+            attrs.get("url.full"),
+            Some(&json!("https://[redacted]@example.com/a?[redacted]"))
+        );
+        assert_eq!(attrs.get("binary.data"), Some(&json!("[bytes omitted]")));
+        assert_eq!(attrs.get("http.response.status_code"), Some(&json!(503)));
+        assert_eq!(attrs.get("array.value"), Some(&json!([1, "a"])));
+        assert_eq!(attrs.get("kv.list"), Some(&json!({"ok": 1})));
+        assert_eq!(attrs.get("dup"), Some(&json!("second")));
+        assert_eq!(attrs.get("custom.note"), Some(&json!("hello")));
+        assert!(!attrs.contains_key("missing.value"));
+        let truncated_key = "z".repeat(MAX_ATTRIBUTE_KEY_CHARS);
+        assert_eq!(attrs.get(&truncated_key), Some(&json!("long key")));
+        assert_eq!(
+            attrs.get("unicode.value"),
+            Some(&json!("é".repeat(MAX_ATTRIBUTE_VALUE_CHARS)))
+        );
+        for key in [
+            "accessToken",
+            "http.request.header.x_csrf_token",
+            "db.statement",
+        ] {
+            assert!(!attrs.contains_key(key), "sensitive key kept: {key}");
+        }
+        assert!(result
+            .notes
+            .iter()
+            .any(|n| n == "dropped 3 sensitive attribute(s)"));
+        assert!(result
+            .notes
+            .iter()
+            .any(|n| n == "truncated 2 attribute value(s)"));
+    }
+
+    #[test]
+    fn sanitises_object_form_attributes() {
+        let payload = spans_payload(vec![json!({
+            "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+            "spanId": "a100000000000001",
+            "name": "n",
+            "startTimeUnixNano": "1000000000",
+            "endTimeUnixNano": "2000000000",
+            "attributes": {
+                "authorization": {"stringValue": "secret"},
+                "api.url": {"stringValue": "https://example.com/x?a=1"},
+                "ok": {"stringValue": "yes"}
+            }
+        })]);
+        let result = parse_otlp_request(&payload, 10).unwrap();
+        let attrs = &result.traces[0].spans[0].attributes;
+        assert_eq!(attrs.len(), 2);
+        assert_eq!(
+            attrs.get("api.url"),
+            Some(&json!("https://example.com/x?[redacted]"))
+        );
+        assert_eq!(attrs.get("ok"), Some(&json!("yes")));
+        assert!(result
+            .notes
+            .iter()
+            .any(|n| n.contains("1 sensitive attribute")));
+    }
+
+    #[test]
+    fn normalises_ids_and_ignores_zero_or_invalid_parents() {
+        let payload = spans_payload(vec![
+            json!({
+                "traceId": "4BF92F3577B34DA6A3CE929D0E0E4736",
+                "spanId": "A100000000000001",
+                "parentSpanId": "0000000000000000",
+                "name": "root",
+                "startTimeUnixNano": "1000000000",
+                "endTimeUnixNano": "2000000000"
+            }),
+            json!({
+                "traceId": "00000000000000000000000000000000",
+                "spanId": "a100000000000002",
+                "name": "zero-trace",
+                "startTimeUnixNano": "1000000000",
+                "endTimeUnixNano": "2000000000"
+            }),
+            json!({
+                "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+                "spanId": "a100000000000003",
+                "parentSpanId": "A100000000000001",
+                "name": "child",
+                "startTimeUnixNano": "1100000000",
+                "endTimeUnixNano": "1200000000"
+            }),
+        ]);
+        let result = parse_otlp_request(&payload, 10).unwrap();
+        assert_eq!(result.accepted_spans, 2);
+        assert_eq!(result.rejected_spans, 1);
+        let spans = &result.traces[0].spans;
+        let root = spans.iter().find(|s| s.name == "root").unwrap();
+        let child = spans.iter().find(|s| s.name == "child").unwrap();
+        assert_eq!(root.trace_id, "4bf92f3577b34da6a3ce929d0e0e4736");
+        assert_eq!(root.span_id, "a100000000000001");
+        assert_eq!(root.parent_span_id, None);
+        assert_eq!(child.parent_span_id.as_deref(), Some("a100000000000001"));
     }
 
     #[test]
