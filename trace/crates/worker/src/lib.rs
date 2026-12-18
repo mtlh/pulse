@@ -15,8 +15,10 @@ use pulse_trace_core::analysis::{
     DEFAULT_QUERY_LIMIT, MAX_QUERY_LIMIT,
 };
 use pulse_trace_core::key::{hash_bytes_hex, hash_ingest_key, normalize_slug};
-use pulse_trace_core::limits::{DEFAULT_RETENTION_DAYS, MAX_BODY_BYTES};
-use pulse_trace_core::otlp::{parse_default, ParseBytesError};
+use pulse_trace_core::limits::{
+    resolve_max_spans_per_request, DEFAULT_RETENTION_DAYS, MAX_BODY_BYTES,
+};
+use pulse_trace_core::otlp::{parse_otlp_bytes, ParseBytesError};
 use pulse_trace_core::store::{
     build_ingest_statements_default, build_retention_statements, build_schema_statements,
     retention_cutoff_day,
@@ -229,7 +231,10 @@ async fn ingest(req: &mut Request, env: &Env) -> Result<Response> {
             &[("www-authenticate", "Bearer realm=\"pulse-trace\"")],
         );
     }
-    let Some(project) = get_json::<ProjectRecord>(&kv, &project_key(&key.project)).await? else {
+    // Project records are non-auth metadata and are cached briefly per isolate;
+    // the key record above is always read fresh so revocation is never delayed
+    // beyond KV's own eventual consistency.
+    let Some(project) = get_project_cached(&kv, &key.project, now_ms()).await? else {
         console_error!(
             "pulse-trace: key {} references missing project {}",
             key.key_prefix,
@@ -312,8 +317,12 @@ async fn ingest(req: &mut Request, env: &Env) -> Result<Response> {
         return json_error(400, "Request body is not valid UTF-8.");
     }
 
-    // 5. Parse JSON, then normalise/cap/redact spans.
-    let parsed = match parse_default(&bytes) {
+    // 5. Parse JSON, then normalise/cap/redact spans. The operator can lower the
+    // default request cap (512) to protect Workers Free CPU, clamped to the
+    // hard MAX_SPANS_PER_REQUEST ceiling; extras still report partialSuccess.
+    let max_spans_env = env_str(env, "PULSE_TRACE_MAX_SPANS_PER_REQUEST");
+    let max_spans = resolve_max_spans_per_request(max_spans_env.as_deref());
+    let parsed = match parse_otlp_bytes(&bytes, max_spans) {
         Ok(p) => p,
         Err(ParseBytesError::MalformedJson(m)) => {
             return json_error(400, &format!("Malformed JSON body: {m}"));
@@ -674,6 +683,7 @@ async fn admin_register_project(req: &mut Request, kv: &KvStore) -> Result<Respo
     }
 
     put_json(kv, &project_key(&slug), &record).await?;
+    invalidate_cached_project(&slug);
     let view = ProjectView::from(&record);
     json_response(
         if created { 201 } else { 200 },

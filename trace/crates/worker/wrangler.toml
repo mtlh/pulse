@@ -19,3 +19,7 @@ id = "ea88251379514dc7b472aa3438aca355"
 # Optional vars:
 #   PULSE_TRACE_RATE_LIMIT_PER_MINUTE    default 120 (per isolate)
 #   PULSE_TRACE_MAX_TRACES_PER_PROJECT   default 20000 (retention cap)
+#   PULSE_TRACE_MAX_SPANS_PER_REQUEST    default 512; positive values clamp to
+#                                        2000 (0/invalid uses 512); extras are
+#                                        rejected via partialSuccess. Set 128 on
+#                                        Workers Free to stay under 10 ms CPU.

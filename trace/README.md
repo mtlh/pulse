@@ -14,9 +14,9 @@ app (OTel SDK, OTLP/HTTP JSON)
    │ POST /v1/traces  Authorization: Bearer ptk_…
    ▼
 Rust Worker (workers-rs → WASM)
-   │ 1. SHA-256(key) → KV `key:<hash>` → project slug
-   │ 2. KV `project:<slug>` → { db_url, db_token }
-   │ 3. parse / cap / redact / self-time  (pulse-trace-core)
+   │ 1. SHA-256(key) → KV `key:<hash>` → project slug  (fresh every request)
+   │ 2. KV `project:<slug>` → { db_url, db_token }    (30 s bounded isolate cache)
+   │ 3. parse / cap / redact / self-time  (pulse-trace-core, env-tunable span cap)
    │ 4. one Hrana batch (BEGIN … COMMIT/ROLLBACK) over HTTPS fetch
    ▼
 Turso DB per project (e.g. olantis-trace)
@@ -50,10 +50,10 @@ Same behaviour as the previous implementation (the TypeScript tests were ported 
 - **Content-Type:** `application/json` only (parameters like `; charset=utf-8` allowed). Protobuf/gRPC/missing → `415` with a hint to set `OTEL_EXPORTER_OTLP_PROTOCOL=http/json`.
 - **Body:** ≤ 1 MiB (`413`), optionally `Content-Encoding: gzip` (decompressed with the same cap). Invalid UTF-8 / malformed JSON / non-OTLP payload → `400`.
 - **Rate limit:** best-effort fixed 1-minute window per key per warm isolate, default 120/min (`PULSE_TRACE_RATE_LIMIT_PER_MINUTE`), `429` with `Retry-After`.
-- **Limits:** 2,000 spans/request (extras rejected via `partialSuccess`), 32 attributes/span, 512-char values, 128-char keys, 256-char span names, 512-char status message, 128-char route, 64-char service version.
+- **Limits:** hard ceiling 2,000 spans/request. The Worker defaults to a **512-span** request cap (`PULSE_TRACE_MAX_SPANS_PER_REQUEST`; valid positive values are clamped to 2,000, and unset/0/invalid values use the 512 default). Spans over the active cap are rejected via `partialSuccess` exactly as before. Because every trace needs at least one span, the cap also bounds trace count and Turso pipeline size; other limits are 32 attributes/span, 512-char values, 128-char keys, 256-char span names, 512-char status message, 128-char route, 64-char service version.
 - **Redaction (fail-safe denylist, not an allowlist):** drops authorization/cookie/password/secret/token/API-key/credential/JWT/bearer/CSRF/session/private-key/signature/connection-string-like keys, request/response bodies & payloads, SQL/DB statements and parameters; strips userinfo/query/fragment from URL-like attributes; `bytesValue` → `[bytes omitted]`. Custom attributes (e.g. `user.email`) are still stored unless the app removes them.
 - **Normalisation:** 64-bit nanosecond timestamps parsed in `u128`; duration keeps microsecond precision; root = span without parent preferring earliest `server` span (falls back to earliest orphan/server span); self time = `max(0, duration − Σ direct child durations)`; trace window = min start → max end.
-- **Storage:** one `INSERT … ON CONFLICT(trace_id) DO UPDATE` per trace inside a single Turso transaction, so exporter retries and re-exports replace that trace instead of duplicating it.
+- **Storage:** one `INSERT … ON CONFLICT(trace_id) DO UPDATE` per trace inside a single Turso transaction, so exporter retries and re-exports replace that trace instead of duplicating it. This write is synchronous (the Worker returns `200` only after Turso commits); see [docs/ingest-write-path.md](docs/ingest-write-path.md) for the latency measurements, rejected buffering approach and future queue/Durable Object options.
 - **Responses:** `200 {}`; `200 {"partialSuccess":{"rejectedSpans":n,"errorMessage":"…"}}`; `401` missing/invalid/revoked key; `400` bad body; `405` non-POST; `413`; `415`; `429`; `500` storage failure.
 
 Only OTLP **traces** are accepted (no logs/metrics endpoints, no gRPC).
@@ -114,6 +114,8 @@ Turso Free counts **rows written** (10M/month, org-wide, blocks when exceeded). 
 | `key:<sha256>` | `{ id, project: "<slug>", key_prefix: "ptk_…", hash, created_at, revoked_at }` |
 
 The Turso DB token is stored in KV (not in Worker secrets) so projects can be added dynamically; it is never returned by the admin API. KV writes happen only on project/key changes. KV is eventually consistent, so key revocation can take up to ~60 s to apply on every edge isolate.
+
+Ingest caches each `project:<slug>` record in memory per isolate for **30 s** (bounded to 256 entries) to avoid a second sequential KV read on every request. Warm-isolate ingests therefore do **one** KV read (`key:<sha256>`) instead of two, doubling the Free-tier KV read ceiling from ~50k to ~100k requests/day (cold/expired requests still do two reads). Admin project registration/update invalidates that slug in the handling isolate; other isolates may serve the previous DB URL/token for at most 30 s (within KV's existing eventual-consistency window). Key records are **never** cached: every ingest re-reads `key:<sha256>` and checks `revoked_at`, so revocation is bounded only by KV's existing propagation (~60 s), not by the project cache. Cached tokens live only in isolate memory and are never logged.
 
 ## Admin API (Bearer `PULSE_TRACE_ADMIN_TOKEN`)
 
@@ -235,6 +237,13 @@ npm install                        # or use npx wrangler
    ```bash
    npx wrangler secret put PULSE_TRACE_ADMIN_TOKEN
    ```
+   Optional Worker vars:
+
+   | Var | Default | Notes |
+   | --- | --- | --- |
+   | `PULSE_TRACE_RATE_LIMIT_PER_MINUTE` | `120` | Best-effort per key per isolate; `0` disables |
+   | `PULSE_TRACE_MAX_TRACES_PER_PROJECT` | `20000` | Default retention cap |
+   | `PULSE_TRACE_MAX_SPANS_PER_REQUEST` | `512` | Request span cap; positive values clamp to the hard 2000 ceiling, unset/0/invalid uses 512. Set `128` on Workers Free to stay under 10 ms parse CPU. Spans over the cap are rejected via `partialSuccess`. |
 3. **Deploy** from `crates/worker/`:
    ```bash
    npx wrangler deploy
@@ -250,15 +259,15 @@ Local development: `cargo test -p pulse-trace-core -p pulse-trace-cli` runs the 
 | Resource | Limit | Notes |
 | --- | --- | --- |
 | Workers requests | 100,000/day | OTel batching makes this a non-issue |
-| Workers CPU | 10 ms/invocation | Parsing/gzip only; waiting on KV/Turso I/O is not CPU. Keep exporter batches modest (~128–256 spans) |
-| Workers memory / subrequests | 128 MB / 50 per request | 1 KV read for auth + 1 KV read for project + 1 Turso fetch per ingest |
-| Workers KV | 100k reads/day, 1k writes/day | Plenty for key registries; revocation is eventually consistent |
+| Workers CPU | 10 ms/invocation | Parsing/gzip only; KV/Turso I/O wait is not CPU. On Free, keep exporter batches at **64–128 spans** (measured parse CPU on local workerd: ~10–12 ms at 256 spans, ~15–20 ms at 512, ~31–40 ms at 1 MB / 2000 spans). The Worker's default 512-span cap is a guardrail; set `PULSE_TRACE_MAX_SPANS_PER_REQUEST=128` on Free for extra protection |
+| Workers memory / subrequests | 128 MB / 50 per request | 1 KV read for auth + 1 Turso fetch on a warm isolate; cold/expired project cache adds 1 KV read. A 1000-trace request used to build a ~2.3 MB pipeline body; the 512-span default bounds trace count/pipeline size |
+| Workers KV | 100k reads/day, 1k writes/day | Warm-isolate ingest uses 1 read/request (`key:<sha256>`) instead of 2 (project records cached 30 s, max 256 entries per isolate); revocation is eventually consistent (~60 s) and key records are never cached |
 | Turso databases | 100 | One per project (`<slug>-trace`) |
 | Turso storage | 5 GB total | A trace blob is typically a few KB |
 | Turso rows read | 500M/month | Only CLI/retention reads |
 | Turso rows written | 10M/month, org-wide | ~2–3 per trace upsert + deletes from retention; splitting DBs does **not** multiply the quota |
 
-If any Turso metric is exceeded, the Free plan blocks all databases until the next month / upgrade (Developer is $4.99+/mo with 25M rows written). Workers Paid ($5/mo) raises CPU to 30M CPU-ms/mo and removes the 10 ms per-request ceiling if you want large batches.
+If any Turso metric is exceeded, the Free plan blocks all databases until the next month / upgrade (Developer is $4.99+/mo with 25M rows written). Workers Paid ($5/mo) raises CPU to 30M CPU-ms/mo and removes the 10 ms per-request ceiling if you want larger batches (you can raise `PULSE_TRACE_MAX_SPANS_PER_REQUEST` up to 2000).
 
 **Retention:** run `pt retention run` (or the included GitHub Action `.github/workflows/retention.yml`, which runs daily at 03:15 UTC) — age cutoff (`received_day < today − 14 days`) plus the newest-20,000-traces-per-project cap. Deletes count as rows written too.
 
@@ -274,7 +283,9 @@ OTEL_EXPORTER_OTLP_PROTOCOL=http/json
 OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer <project-ingest-key>
 # Optional but useful for Workers Free CPU / bandwidth:
 OTEL_EXPORTER_OTLP_COMPRESSION=gzip
-OTEL_BSP_MAX_EXPORT_BATCH_SIZE=512
+# 64-128 spans fits Workers Free 10 ms CPU (256+ can exceed it); raise to 512+
+# only on Workers Paid, and match with PULSE_TRACE_MAX_SPANS_PER_REQUEST (max 2000).
+OTEL_BSP_MAX_EXPORT_BATCH_SIZE=128
 OTEL_BSP_SCHEDULE_DELAY=5000
 OTEL_BSP_MAX_QUEUE_SIZE=2048
 OTEL_TRACES_SAMPLER=parentbased_traceidratio
