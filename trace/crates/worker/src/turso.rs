@@ -2,7 +2,7 @@
 //! Runs in the Worker via the global `fetch`.
 
 use pulse_trace_core::store::{
-    build_pipeline_batch, build_pipeline_query, parse_pipeline_batch_response,
+    build_pipeline_batch_json, build_pipeline_query_json, parse_pipeline_batch_response,
     parse_pipeline_query_response, pipeline_url, QueryResult, Stmt,
 };
 use serde_json::Value;
@@ -54,14 +54,14 @@ pub async fn execute_statements(
     if stmts.is_empty() {
         return Ok(Vec::new());
     }
-    let body = build_pipeline_batch(stmts).to_string();
+    let body = build_pipeline_batch_json(stmts);
     let value = send_pipeline(db_url, db_token, body).await?;
     parse_pipeline_batch_response(&value, stmts.len())
 }
 
 /// Run one read-only query statement and return decoded rows.
 pub async fn query_rows(db_url: &str, db_token: &str, stmt: &Stmt) -> Result<QueryResult, String> {
-    let body = build_pipeline_query(stmt).to_string();
+    let body = build_pipeline_query_json(stmt);
     let value = send_pipeline(db_url, db_token, body).await?;
     parse_pipeline_query_response(&value)
 }

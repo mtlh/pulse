@@ -1,5 +1,7 @@
 //! Per-project database schema and Turso (libSQL Hrana over HTTP) statement building.
 
+use serde::ser::SerializeMap;
+use serde::{Serialize, Serializer};
 use serde_json::{json, Value};
 
 use crate::limits::MAX_SPANS_JSON_BYTES;
@@ -84,6 +86,50 @@ impl Arg {
     }
 }
 
+struct DisplayString<T>(T);
+
+impl<T: std::fmt::Display> Serialize for DisplayString<T> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.collect_str(&self.0)
+    }
+}
+
+impl Serialize for Arg {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match self {
+            Arg::Null => {
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry("type", "null")?;
+                map.end()
+            }
+            Arg::Int(v) => {
+                let mut map = serializer.serialize_map(Some(2))?;
+                map.serialize_entry("type", "integer")?;
+                map.serialize_entry("value", &DisplayString(v))?;
+                map.end()
+            }
+            Arg::Float(v) => {
+                let mut map = serializer.serialize_map(Some(2))?;
+                map.serialize_entry("type", "float")?;
+                map.serialize_entry("value", v)?;
+                map.end()
+            }
+            Arg::Text(v) => {
+                let mut map = serializer.serialize_map(Some(2))?;
+                map.serialize_entry("type", "text")?;
+                map.serialize_entry("value", v)?;
+                map.end()
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stmt {
     pub sql: String,
@@ -96,17 +142,6 @@ impl Stmt {
             sql: sql.into(),
             args,
         }
-    }
-
-    fn to_hrana_step(&self) -> Value {
-        let args: Vec<Value> = self.args.iter().map(Arg::to_hrana).collect();
-        json!({
-            "stmt": {
-                "sql": self.sql,
-                "args": args,
-                "want_rows": false
-            }
-        })
     }
 }
 
@@ -222,39 +257,130 @@ pub fn pipeline_url(db_url: &str) -> String {
     }
 }
 
+#[derive(Serialize)]
+struct HranaStatement<'a> {
+    sql: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    args: Option<&'a [Arg]>,
+    want_rows: bool,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum Condition {
+    Ok { step: usize },
+    Error { step: usize },
+    Or { conds: Vec<Condition> },
+}
+
+#[derive(Serialize)]
+struct BatchStep<'a> {
+    stmt: HranaStatement<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    condition: Option<Condition>,
+}
+
+#[derive(Serialize)]
+struct BatchBody<'a> {
+    steps: Vec<BatchStep<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum PipelineRequest<'a> {
+    Batch { batch: BatchBody<'a> },
+    Execute { stmt: HranaStatement<'a> },
+    Close,
+}
+
+#[derive(Serialize)]
+struct PipelineBody<'a> {
+    requests: Vec<PipelineRequest<'a>>,
+}
+
+fn batch_pipeline_body(stmts: &[Stmt]) -> PipelineBody<'_> {
+    let mut steps = Vec::with_capacity(stmts.len() + 3);
+    steps.push(BatchStep {
+        stmt: HranaStatement {
+            sql: "BEGIN",
+            args: None,
+            want_rows: false,
+        },
+        condition: None,
+    });
+    for (i, stmt) in stmts.iter().enumerate() {
+        // Step indices: BEGIN = 0, statement j = j + 1.
+        let condition = (i > 0).then_some(Condition::Ok { step: i });
+        steps.push(BatchStep {
+            stmt: HranaStatement {
+                sql: &stmt.sql,
+                args: Some(&stmt.args),
+                want_rows: false,
+            },
+            condition,
+        });
+    }
+    let last_stmt_index = stmts.len();
+    steps.push(BatchStep {
+        stmt: HranaStatement {
+            sql: "COMMIT",
+            args: Some(&[]),
+            want_rows: false,
+        },
+        condition: Some(Condition::Ok {
+            step: last_stmt_index,
+        }),
+    });
+    let error_conds = (0..=last_stmt_index + 1)
+        .map(|step| Condition::Error { step })
+        .collect();
+    steps.push(BatchStep {
+        stmt: HranaStatement {
+            sql: "ROLLBACK",
+            args: Some(&[]),
+            want_rows: false,
+        },
+        condition: Some(Condition::Or { conds: error_conds }),
+    });
+    PipelineBody {
+        requests: vec![
+            PipelineRequest::Batch {
+                batch: BatchBody { steps },
+            },
+            PipelineRequest::Close,
+        ],
+    }
+}
+
+fn query_pipeline_body(stmt: &Stmt) -> PipelineBody<'_> {
+    PipelineBody {
+        requests: vec![
+            PipelineRequest::Execute {
+                stmt: HranaStatement {
+                    sql: &stmt.sql,
+                    args: Some(&stmt.args),
+                    want_rows: true,
+                },
+            },
+            PipelineRequest::Close,
+        ],
+    }
+}
+
 /// Build one HTTP pipeline request that runs all statements in a single
 /// explicit transaction inside a Hrana batch:
 /// BEGIN, statements chained on the previous step succeeding, COMMIT, and a
 /// ROLLBACK step conditioned on any step (including BEGIN/COMMIT) failing.
 pub fn build_pipeline_batch(stmts: &[Stmt]) -> Value {
-    let mut steps: Vec<Value> = Vec::with_capacity(stmts.len() + 3);
-    steps.push(json!({"stmt": {"sql": "BEGIN", "want_rows": false}}));
-    for (i, stmt) in stmts.iter().enumerate() {
-        let mut step = stmt.to_hrana_step();
-        if i > 0 {
-            // Step indices: BEGIN = 0, statement j = j + 1.
-            step["condition"] = json!({"type": "ok", "step": i});
-        }
-        steps.push(step);
-    }
-    let last_stmt_index = stmts.len();
-    let mut commit = Stmt::new("COMMIT", Vec::new()).to_hrana_step();
-    commit["condition"] = json!({"type": "ok", "step": last_stmt_index});
-    steps.push(commit);
+    serde_json::to_value(batch_pipeline_body(stmts))
+        .expect("pipeline batch should always serialise to JSON")
+}
 
-    let error_conds: Vec<Value> = (0..=last_stmt_index + 1)
-        .map(|step| json!({"type": "error", "step": step}))
-        .collect();
-    let mut rollback = Stmt::new("ROLLBACK", Vec::new()).to_hrana_step();
-    rollback["condition"] = json!({"type": "or", "conds": error_conds});
-    steps.push(rollback);
-
-    json!({
-        "requests": [
-            {"type": "batch", "batch": {"steps": steps}},
-            {"type": "close"}
-        ]
-    })
+/// Serialise the ingest/schema pipeline directly to its request body, avoiding
+/// an intermediate `serde_json::Value` tree and a second full serialisation.
+pub fn build_pipeline_batch_json(stmts: &[Stmt]) -> String {
+    serde_json::to_string(&batch_pipeline_body(stmts))
+        .expect("pipeline batch should always serialise to JSON")
 }
 
 /// Convenience: pipeline body for an execute-only statement list (used by admin/schema).
@@ -264,17 +390,14 @@ pub fn build_pipeline_for_stmts(stmts: &[Stmt]) -> Value {
 
 /// Build a read-only pipeline request for one query statement that wants rows.
 pub fn build_pipeline_query(stmt: &Stmt) -> Value {
-    let args: Vec<Value> = stmt.args.iter().map(Arg::to_hrana).collect();
-    json!({
-        "requests": [
-            {"type": "execute", "stmt": {
-                "sql": stmt.sql,
-                "args": args,
-                "want_rows": true
-            }},
-            {"type": "close"}
-        ]
-    })
+    serde_json::to_value(query_pipeline_body(stmt))
+        .expect("pipeline query should always serialise to JSON")
+}
+
+/// Serialise a read-only query pipeline directly to its request body.
+pub fn build_pipeline_query_json(stmt: &Stmt) -> String {
+    serde_json::to_string(&query_pipeline_body(stmt))
+        .expect("pipeline query should always serialise to JSON")
 }
 
 /// Rows returned by a Turso HTTP query, with Hrana typed values decoded into
@@ -539,6 +662,8 @@ mod tests {
         assert!(notes.is_empty());
 
         let body = build_pipeline_batch(&stmts);
+        let json_body = build_pipeline_batch_json(&stmts);
+        assert_eq!(serde_json::from_str::<Value>(&json_body).unwrap(), body);
         let requests = body["requests"].as_array().unwrap();
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[0]["type"], "batch");
@@ -644,6 +769,8 @@ mod tests {
             vec![Arg::Text("abc".into()), Arg::Int(2)],
         );
         let body = build_pipeline_query(&stmt);
+        let json_body = build_pipeline_query_json(&stmt);
+        assert_eq!(serde_json::from_str::<Value>(&json_body).unwrap(), body);
         assert_eq!(body["requests"][0]["type"], "execute");
         assert_eq!(body["requests"][0]["stmt"]["want_rows"], true);
         assert_eq!(
@@ -805,18 +932,14 @@ mod tests {
 
     #[test]
     fn hrana_arg_encoding() {
-        assert_eq!(Arg::Null.to_hrana(), json!({"type": "null"}));
-        assert_eq!(
-            Arg::Int(-3).to_hrana(),
-            json!({"type": "integer", "value": "-3"})
-        );
-        assert_eq!(
-            Arg::Float(1.5).to_hrana(),
-            json!({"type": "float", "value": 1.5})
-        );
-        assert_eq!(
-            Arg::Text("a".into()).to_hrana(),
-            json!({"type": "text", "value": "a"})
-        );
+        for (arg, expected) in [
+            (Arg::Null, json!({"type": "null"})),
+            (Arg::Int(-3), json!({"type": "integer", "value": "-3"})),
+            (Arg::Float(1.5), json!({"type": "float", "value": 1.5})),
+            (Arg::Text("a".into()), json!({"type": "text", "value": "a"})),
+        ] {
+            assert_eq!(arg.to_hrana(), expected);
+            assert_eq!(serde_json::to_value(&arg).unwrap(), expected);
+        }
     }
 }
