@@ -77,7 +77,7 @@
     "eslint-import-resolver-typescript": "^4.4.6",
     "eslint-plugin-import-x": "^4.20.2",
     "globals": "^17.15.0",
-    "jscpd": "^4.3.0",
+    "jscpd": "^5.4.4",
     "lighthouse": "^13.8.0",
     "picocolors": "^1.1.1",
     "prettier": "^3.10.3",
