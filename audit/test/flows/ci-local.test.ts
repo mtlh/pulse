@@ -25,8 +25,13 @@ function apiOnlyConfig(url = CANONICAL_API): PulseConfig {
         runs: 1,
         expectStatus: [200],
         budgets: {
-          ttfb: { max: 10_000, regression: 50 },
-          duration: { max: 10_000, regression: 50 },
+          // Local timings are tens of ms, so scheduler jitter under parallel
+          // test load can swing them >50% between the seeded run and the
+          // `--require-baseline` rerun. Keep them visible as warnings (the
+          // delta is still asserted below); `bytes` is deterministic and
+          // stays an error.
+          ttfb: { max: 10_000, regression: 50, severity: 'warn' },
+          duration: { max: 10_000, regression: 50, severity: 'warn' },
           bytes: { max: 100_000, regression: 50 },
         },
       },
